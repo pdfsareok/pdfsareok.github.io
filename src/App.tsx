@@ -142,6 +142,14 @@ export default function App() {
           </button>
 
           <div className="flex items-center gap-2">
+            <a
+              href="https://mediaisok.arjunramphal.dev"
+              target="_blank"
+              rel="noreferrer"
+              className="hidden rounded-lg border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-600 transition hover:border-zinc-900 hover:text-zinc-900 sm:inline-flex dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-400 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
+            >
+              Media Tools
+            </a>
             <button
               type="button"
               onClick={() => setActiveTool(TOOLS.find((t) => t.id === 'workflows') || null)}
