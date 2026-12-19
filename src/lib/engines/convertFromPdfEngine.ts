@@ -10,6 +10,9 @@ import {
   renderPageToCanvas,
   stripExtension
 } from '../pdfjs';
+import { buildWordDocBlob, type WordPageContent } from '../docFormat';
+
+export type WordFormatOption = 'docx' | 'doc';
 
 export async function pdfToImages(
   file: File,
@@ -59,10 +62,12 @@ export async function pdfToImages(
 
 export async function pdfToWord(
   file: File,
+  format: WordFormatOption = 'docx',
   onProgress?: (pct: number) => void
 ): Promise<ProcessedOutput> {
   onProgress?.(20);
   const pages = await extractStructuredText(file);
+  const structuredPages: WordPageContent[] = [];
   const children: Paragraph[] = [];
 
   for (let i = 0; i < pages.length; i++) {
@@ -73,30 +78,49 @@ export async function pdfToWord(
         : 12;
 
     const lines = page.plainText.split('\n').filter((l) => l.trim().length > 0);
+    const pageLines: { text: string; isHeading: boolean }[] = [];
+
     for (const line of lines) {
       const matchingItem = page.items.find((it) => line.startsWith(it.str.trim()));
-      const isHeading = matchingItem && matchingItem.fontSize > avgSize * 1.25 && line.length < 110;
-      if (isHeading) {
-        children.push(
-          new Paragraph({
-            heading: HeadingLevel.HEADING_2,
-            children: [new TextRun({ text: line, bold: true })]
-          })
-        );
-      } else {
-        children.push(
-          new Paragraph({
-            children: [new TextRun({ text: line })],
-            spacing: { after: 120 }
-          })
-        );
+      const isHeading = Boolean(matchingItem && matchingItem.fontSize > avgSize * 1.25 && line.length < 110);
+      pageLines.push({ text: line, isHeading });
+
+      if (format === 'docx') {
+        if (isHeading) {
+          children.push(
+            new Paragraph({
+              heading: HeadingLevel.HEADING_2,
+              children: [new TextRun({ text: line, bold: true })]
+            })
+          );
+        } else {
+          children.push(
+            new Paragraph({
+              children: [new TextRun({ text: line })],
+              spacing: { after: 120 }
+            })
+          );
+        }
       }
     }
 
-    if (i < pages.length - 1) {
+    structuredPages.push({ lines: pageLines });
+
+    if (format === 'docx' && i < pages.length - 1) {
       children.push(new Paragraph({ pageBreakBefore: true }));
     }
     onProgress?.(20 + Math.round(((i + 1) / pages.length) * 65));
+  }
+
+  if (format === 'doc') {
+    const blob = buildWordDocBlob(structuredPages);
+    onProgress?.(100);
+    return {
+      blob,
+      filename: `${stripExtension(file.name)}.doc`,
+      originalSize: file.size,
+      summary: `Converted ${pages.length} PDF page(s) to an editable Word (.doc) document.`
+    };
   }
 
   const doc = new Document({

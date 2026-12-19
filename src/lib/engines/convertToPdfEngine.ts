@@ -7,6 +7,7 @@ import autoTable from 'jspdf-autotable';
 import html2canvas from 'html2canvas';
 import { ProcessedOutput } from '../../types/tools';
 import { stripExtension } from '../pdfjs';
+import { extractLegacyDocToHtml, isZipBuffer } from '../docFormat';
 
 export type PageSizeOption = 'fit' | 'a4' | 'letter';
 export type OrientationOption = 'portrait' | 'landscape';
@@ -146,7 +147,13 @@ export async function wordToPdf(
 ): Promise<ProcessedOutput> {
   onProgress?.(20);
   const buffer = await file.arrayBuffer();
-  const { value: html } = await mammoth.convertToHtml({ arrayBuffer: buffer });
+  let html: string;
+  if (isZipBuffer(buffer)) {
+    const result = await mammoth.convertToHtml({ arrayBuffer: buffer });
+    html = result.value;
+  } else {
+    html = extractLegacyDocToHtml(buffer);
+  }
   onProgress?.(60);
   const styledHtml = `
     <style>

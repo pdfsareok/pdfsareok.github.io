@@ -127,6 +127,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
   );
   const [pdfToImgFormat, setPdfToImgFormat] = useState<'jpeg' | 'png'>('jpeg');
   const [pdfToImgScale, setPdfToImgScale] = useState(2);
+  const [pdfToWordFormat, setPdfToWordFormat] = useState<'docx' | 'doc'>('docx');
 
   // Edit options
   const [globalRotation, setGlobalRotation] = useState(0);
@@ -357,7 +358,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
           res = await imagesToPdf(files, imgPageSize, imgOrientation, imgMargin, setProgress);
           break;
         case 'word-to-pdf':
-          if (!primary) throw new Error('Upload a .docx file.');
+          if (!primary) throw new Error('Upload a .doc or .docx file.');
           res = await wordToPdf(primary, setProgress);
           break;
         case 'powerpoint-to-pdf':
@@ -377,7 +378,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
           break;
         case 'pdf-to-word':
           if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToWord(primary, setProgress);
+          res = await pdfToWord(primary, pdfToWordFormat, setProgress);
           break;
         case 'pdf-to-powerpoint':
           if (!primary) throw new Error('Upload a PDF.');
@@ -1110,6 +1111,23 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                       <option value={1}>Standard (72 DPI)</option>
                       <option value={2}>High (144 DPI)</option>
                       <option value={3}>Print (216 DPI)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* PDF to Word */}
+              {tool.id === 'pdf-to-word' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Word Format</label>
+                    <select
+                      value={pdfToWordFormat}
+                      onChange={(e) => setPdfToWordFormat(e.target.value as 'docx' | 'doc')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="docx">.docx (Word Modern)</option>
+                      <option value="doc">.doc (Word 97-2003 Compatible)</option>
                     </select>
                   </div>
                 </div>

@@ -165,9 +165,9 @@ export const TOOLS: ToolDefinition[] = [
   {
     id: 'word-to-pdf',
     name: 'Word to PDF',
-    description: 'Convert .docx documents into clean PDF files.',
+    description: 'Convert .doc and .docx documents into clean PDF files.',
     category: 'convert-to',
-    accept: '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    accept: '.doc,.docx,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     icon: 'FileText'
   },
   {
@@ -207,7 +207,7 @@ export const TOOLS: ToolDefinition[] = [
   {
     id: 'pdf-to-word',
     name: 'PDF to Word',
-    description: 'Extract PDF content into an editable .docx document.',
+    description: 'Extract PDF content into an editable .docx or .doc document.',
     category: 'convert-from',
     accept: '.pdf,application/pdf',
     icon: 'FileType'
