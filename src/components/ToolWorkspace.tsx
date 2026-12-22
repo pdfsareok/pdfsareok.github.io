@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import JSZip from 'jszip';
 import {
   ArrowLeft,
   Download,
@@ -11,13 +12,16 @@ import {
   ArrowRight as MoveRight,
   Camera,
   Plus,
-  Loader2
+  Loader2,
+  Info,
+  ArrowUpRight
 } from 'lucide-react';
-import type { ProcessedOutput, ToolDefinition } from '../types/tools';
+import { TOOLS, type ProcessedOutput, type ToolDefinition, type ToolId } from '../types/tools';
 import { DropZone } from './DropZone';
 import { InteractivePageCanvas } from './InteractivePageCanvas';
 import { SignaturePad } from './SignaturePad';
 import { WorkflowBuilder } from './WorkflowBuilder';
+import { PdfInspectorDrawer } from './PdfInspectorDrawer';
 import { downloadBlob, formatBytes, renderPdfThumbnails } from '../lib/pdfjs';
 
 import {
@@ -34,6 +38,7 @@ import {
   excelToPdf,
   htmlToPdf,
   imagesToPdf,
+  markdownToPdf,
   powerpointToPdf,
   wordToPdf,
   type OrientationOption,
@@ -76,17 +81,73 @@ import {
   translatePdf,
   type LlmProvider
 } from '../lib/engines/intelligenceEngine';
+import {
+  addHeaderFooter,
+  bookletPdf,
+  extractImagesFromPdf,
+  flattenPdf,
+  inspectPdfDocument,
+  nupPdf,
+  pdfToTextOrJson,
+  resizePagesPdf,
+  reverseOrInterleavePdf,
+  scanBlankPages,
+  splitPdfBySize,
+  transformPdfColors,
+  updatePdfMetadata,
+  type ColorTransformMode,
+  type PdfDocumentInspection,
+  type PdfMetadataFields,
+  type SheetSizeOption
+} from '../lib/engines/utilitiesEngine';
 
 interface ToolWorkspaceProps {
   tool: ToolDefinition;
   onBack: () => void;
+  initialFiles?: File[];
+  onContinueWithTool?: (toolId: ToolId, file: File) => void;
 }
 
-const THUMBNAIL_TOOLS = new Set(['remove-pages', 'extract-pages', 'organize', 'rotate']);
+const THUMBNAIL_TOOLS = new Set([
+  'remove-pages',
+  'remove-blank-pages',
+  'extract-pages',
+  'organize',
+  'rotate'
+]);
 const INTERACTIVE_TOOLS = new Set(['edit-pdf', 'sign', 'redact', 'crop']);
 
-export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) => {
-  const [files, setFiles] = useState<File[]>([]);
+const CHAIN_TARGETS: ToolId[] = [
+  'compress',
+  'protect',
+  'watermark',
+  'page-numbers',
+  'header-footer',
+  'flatten',
+  'metadata',
+  'rotate',
+  'nup',
+  'booklet',
+  'resize-pages',
+  'grayscale',
+  'split',
+  'split-by-size',
+  'remove-blank-pages',
+  'sign',
+  'redact',
+  'ocr',
+  'pdf-to-word',
+  'pdf-to-jpg',
+  'pdf-to-pdfa'
+];
+
+export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
+  tool,
+  onBack,
+  initialFiles,
+  onContinueWithTool
+}) => {
+  const [files, setFiles] = useState<File[]>(() => initialFiles ?? []);
   const [processing, setProcessing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [statusText, setStatusText] = useState('');
@@ -94,17 +155,30 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
   const [output, setOutput] = useState<ProcessedOutput | null>(null);
   const [copied, setCopied] = useState(false);
 
-  // Thumbnail state (Remove, Extract, Organize, Rotate)
+  // PDF Inspector drawer state
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorInfo, setInspectorInfo] = useState<PdfDocumentInspection | null>(null);
+  const [inspectorLoading, setInspectorLoading] = useState(false);
+
+  // Chain-to-next-tool picker state
+  const [chainTarget, setChainTarget] = useState<ToolId>('compress');
+
+  // Thumbnail state (Remove, Remove Blanks, Extract, Organize, Rotate)
   const [thumbnails, setThumbnails] = useState<string[]>([]);
+  const [inkCoverages, setInkCoverages] = useState<number[]>([]);
   const [selectedPages, setSelectedPages] = useState<Set<number>>(new Set());
   const [orgPlan, setOrgPlan] = useState<OrganizedPageItem[]>([]);
   const [pageRotations, setPageRotations] = useState<Record<number, number>>({});
+  const [blankThreshold, setBlankThreshold] = useState(0.5);
 
-  // Split options
+  // Split & Reverse/Interleave options
   const [splitMode, setSplitMode] = useState<'ranges' | 'fixed' | 'all'>('ranges');
   const [splitRanges, setSplitRanges] = useState('1-2; 3-4');
   const [splitStep, setSplitStep] = useState(1);
+  const [splitMaxMb, setSplitMaxMb] = useState(5);
   const [extractAsZip, setExtractAsZip] = useState(false);
+  const [reverseMode, setReverseMode] = useState<'reverse' | 'interleave'>('reverse');
+  const [reverseSecondPdf, setReverseSecondPdf] = useState(true);
 
   // Scan to PDF state
   const [scans, setScans] = useState<string[]>([]);
@@ -116,6 +190,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
 
   // Optimize options
   const [compressLevel, setCompressLevel] = useState<CompressionLevel>('recommended');
+  const [compressTargetMb, setCompressTargetMb] = useState(2);
   const [ocrLang, setOcrLang] = useState('eng');
 
   // Convert options
@@ -125,17 +200,37 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
   const [htmlCode, setHtmlCode] = useState(
     '<h1>Hello from pdfsareok.</h1>\n<p>Paste any HTML or upload an .html file to convert it into a crisp PDF document.</p>'
   );
+  const [markdownCode, setMarkdownCode] = useState(
+    '# Project Summary\n\nWrite or drop a `.md` file to generate a clean PDF.\n\n## Key Points\n\n- **100% client-side** processing\n- Supports headings, lists, `inline code`, code blocks, and tables\n\n| Feature | Status |\n| --- | --- |\n| Privacy | Local only |\n| Format | A4 PDF |\n'
+  );
   const [pdfToImgFormat, setPdfToImgFormat] = useState<'jpeg' | 'png'>('jpeg');
   const [pdfToImgScale, setPdfToImgScale] = useState(2);
+  const [extractImgFormat, setExtractImgFormat] = useState<'png' | 'jpeg'>('png');
+  const [extractImgMinDim, setExtractImgMinDim] = useState(24);
   const [pdfToWordFormat, setPdfToWordFormat] = useState<'docx' | 'doc'>('docx');
+  const [convertOcrFallback, setConvertOcrFallback] = useState(false);
+  const [convertOcrLang, setConvertOcrLang] = useState('eng');
+  const [pdfToTextFormat, setPdfToTextFormat] = useState<'txt' | 'json'>('txt');
+  const [pdfToTextSeparators, setPdfToTextSeparators] = useState(true);
 
-  // Edit options
+  // Edit & Layout options
   const [globalRotation, setGlobalRotation] = useState(0);
   const [numPosition, setNumPosition] = useState<PageNumberPosition>('bottom-center');
   const [numFormat, setNumFormat] = useState<PageNumberFormat>('page-n-of-total');
   const [numStart, setNumStart] = useState(1);
   const [numFontSize, setNumFontSize] = useState(10);
   const [numSkipFirst, setNumSkipFirst] = useState(false);
+  const [hfHeaderLeft, setHfHeaderLeft] = useState('{filename}');
+  const [hfHeaderCenter, setHfHeaderCenter] = useState('');
+  const [hfHeaderRight, setHfHeaderRight] = useState('{date}');
+  const [hfFooterLeft, setHfFooterLeft] = useState('');
+  const [hfFooterCenter, setHfFooterCenter] = useState('Page {page} of {total}');
+  const [hfFooterRight, setHfFooterRight] = useState('');
+  const [hfFontSize, setHfFontSize] = useState(9);
+  const [hfMargin, setHfMargin] = useState(28);
+  const [hfColor, setHfColor] = useState('#3f3f46');
+  const [hfSkipFirst, setHfSkipFirst] = useState(false);
+  const [hfDividerLine, setHfDividerLine] = useState(true);
   const [wmMode, setWmMode] = useState<'text' | 'image'>('text');
   const [wmText, setWmText] = useState('CONFIDENTIAL');
   const [wmImageFile, setWmImageFile] = useState<File | null>(null);
@@ -144,6 +239,36 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
   const [wmFontSize, setWmFontSize] = useState(44);
   const [wmColor, setWmColor] = useState('#71717a');
   const [wmMosaic, setWmMosaic] = useState(false);
+
+  // Resize, N-Up, Booklet, Grayscale, Flatten, Metadata state
+  const [resizeTarget, setResizeTarget] = useState<SheetSizeOption | 'custom'>('a4');
+  const [resizeCustomW, setResizeCustomW] = useState(210);
+  const [resizeCustomH, setResizeCustomH] = useState(297);
+  const [resizeOrientation, setResizeOrientation] = useState<'auto' | 'portrait' | 'landscape'>('auto');
+  const [resizeFitMode, setResizeFitMode] = useState<'contain' | 'cover' | 'stretch'>('contain');
+  const [resizeMargin, setResizeMargin] = useState(0);
+  const [nupPages, setNupPages] = useState<2 | 4 | 6 | 9>(2);
+  const [nupSheetSize, setNupSheetSize] = useState<'a4' | 'letter'>('a4');
+  const [nupOrientation, setNupOrientation] = useState<'auto' | 'portrait' | 'landscape'>('auto');
+  const [nupMargin, setNupMargin] = useState(16);
+  const [nupBorders, setNupBorders] = useState(true);
+  const [bookletSheetSize, setBookletSheetSize] = useState<'a4' | 'letter'>('a4');
+  const [bookletBinding, setBookletBinding] = useState<'left' | 'right'>('left');
+  const [bookletFoldLine, setBookletFoldLine] = useState(true);
+  const [colorMode, setColorMode] = useState<ColorTransformMode>('grayscale');
+  const [colorScale, setColorScale] = useState(1.75);
+  const [flattenMode, setFlattenMode] = useState<'forms' | 'full'>('forms');
+  const [flattenScale, setFlattenScale] = useState(2);
+  const [metaMode, setMetaMode] = useState<'strip' | 'edit'>('strip');
+  const [metaRemoveXmp, setMetaRemoveXmp] = useState(true);
+  const [metaFields, setMetaFields] = useState<PdfMetadataFields>({
+    title: '',
+    author: '',
+    subject: '',
+    keywords: '',
+    creator: '',
+    producer: ''
+  });
 
   // Interactive canvas state
   const [currentPage, setCurrentPage] = useState(1);
@@ -161,6 +286,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
   const [newFields, setNewFields] = useState<NewFormFieldSpec[]>([]);
   const [newFieldName, setNewFieldName] = useState('full_name');
   const [newFieldType, setNewFieldType] = useState<'text' | 'checkbox'>('text');
+  const [newFieldPage, setNewFieldPage] = useState(1);
   const [flattenForm, setFlattenForm] = useState(false);
 
   // Security options
@@ -201,6 +327,8 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
     setRedactions([]);
     setSelectedPages(new Set());
     setPageRotations({});
+    setInkCoverages([]);
+    setInspectorInfo(null);
 
     if (!file) {
       setThumbnails([]);
@@ -211,6 +339,11 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
 
     if (tool.id === 'html-to-pdf' && file.name.match(/\.html?$/i)) {
       file.text().then(setHtmlCode);
+      return;
+    }
+
+    if (tool.id === 'markdown-to-pdf' && file.name.match(/\.(md|markdown|txt)$/i)) {
+      file.text().then(setMarkdownCode);
       return;
     }
 
@@ -228,6 +361,17 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
       return;
     }
 
+    if (tool.id === 'remove-blank-pages') {
+      scanBlankPages(file, blankThreshold)
+        .then((res) => {
+          setThumbnails(res.thumbnails);
+          setInkCoverages(res.inkCoveragePct);
+          setSelectedPages(new Set(res.flaggedIndices));
+        })
+        .catch(() => setError('Could not scan PDF pages for blanks. Is the file password-protected?'));
+      return;
+    }
+
     if (THUMBNAIL_TOOLS.has(tool.id)) {
       renderPdfThumbnails(file)
         .then(({ thumbnails: thumbs }) => {
@@ -242,7 +386,56 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
         .then(setFormFields)
         .catch(() => setFormFields([]));
     }
+
+    if (tool.id === 'metadata') {
+      inspectPdfDocument(file)
+        .then((info) => {
+          setMetaFields({
+            title: info.title,
+            author: info.author,
+            subject: info.subject,
+            keywords: info.keywords,
+            creator: info.creator,
+            producer: info.producer
+          });
+        })
+        .catch(() => {
+          // ignore unreadable metadata
+        });
+    }
   }, [files, tool.id]);
+
+  // Re-evaluate flagged blank pages when threshold slider moves
+  useEffect(() => {
+    if (tool.id === 'remove-blank-pages' && inkCoverages.length > 0) {
+      const flagged = inkCoverages
+        .map((pct, idx) => (pct <= blankThreshold ? idx : -1))
+        .filter((i) => i >= 0);
+      setSelectedPages(new Set(flagged));
+    }
+  }, [blankThreshold, inkCoverages, tool.id]);
+
+  // Update files if parent passes new initialFiles (tool chaining)
+  useEffect(() => {
+    if (initialFiles && initialFiles.length > 0) {
+      setFiles(initialFiles);
+    }
+  }, [initialFiles]);
+
+  const openInspector = async () => {
+    const primary = files[0];
+    if (!primary) return;
+    setInspectorOpen(true);
+    setInspectorLoading(true);
+    try {
+      const info = await inspectPdfDocument(primary);
+      setInspectorInfo(info);
+    } catch {
+      setInspectorInfo(null);
+    } finally {
+      setInspectorLoading(false);
+    }
+  };
 
   if (tool.id === 'workflows') {
     return (
@@ -296,6 +489,188 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
     setCameraActive(false);
   };
 
+  const runSingleFile = async (
+    target: File,
+    reportProgress: (pct: number) => void
+  ): Promise<ProcessedOutput | null> => {
+    switch (tool.id) {
+      case 'split':
+        return await splitPdf(target, splitMode, splitRanges, splitStep, reportProgress);
+      case 'split-by-size':
+        return await splitPdfBySize(target, splitMaxMb, reportProgress);
+      case 'remove-pages':
+        return await removePagesFromPdf(target, Array.from(selectedPages), reportProgress);
+      case 'remove-blank-pages':
+        if (selectedPages.size === 0) {
+          throw new Error('No blank pages selected for removal. Increase the threshold or click pages to mark them.');
+        }
+        return await removePagesFromPdf(target, Array.from(selectedPages), reportProgress);
+      case 'extract-pages':
+        return await extractPagesFromPdf(
+          target,
+          Array.from(selectedPages).sort((a, b) => a - b),
+          extractAsZip,
+          reportProgress
+        );
+      case 'organize':
+        return await organizePdf(target, orgPlan, reportProgress);
+      case 'compress':
+        return await compressPdf(target, compressLevel, reportProgress, compressTargetMb);
+      case 'repair':
+        return await repairPdf(target, reportProgress);
+      case 'ocr':
+        return await ocrPdf(target, ocrLang, (p, s) => {
+          reportProgress(p);
+          if (s) setStatusText(s);
+        });
+      case 'word-to-pdf':
+        return await wordToPdf(target, reportProgress);
+      case 'powerpoint-to-pdf':
+        return await powerpointToPdf(target, reportProgress);
+      case 'excel-to-pdf':
+        return await excelToPdf(target, reportProgress);
+      case 'pdf-to-jpg':
+        return await pdfToImages(target, pdfToImgFormat, pdfToImgScale, reportProgress);
+      case 'extract-images':
+        return await extractImagesFromPdf(target, extractImgFormat, extractImgMinDim, reportProgress);
+      case 'pdf-to-word':
+        return await pdfToWord(target, pdfToWordFormat, reportProgress, {
+          ocrFallback: convertOcrFallback,
+          ocrLang: convertOcrLang
+        });
+      case 'pdf-to-powerpoint':
+        return await pdfToPowerpoint(target, reportProgress);
+      case 'pdf-to-excel':
+        return await pdfToExcel(target, reportProgress, {
+          ocrFallback: convertOcrFallback,
+          ocrLang: convertOcrLang
+        });
+      case 'pdf-to-text':
+        return await pdfToTextOrJson(target, pdfToTextFormat, pdfToTextSeparators, reportProgress);
+      case 'pdf-to-pdfa':
+        return await pdfToPdfA(target, reportProgress);
+      case 'rotate':
+        return await rotatePdf(target, files.length > 1 ? {} : pageRotations, globalRotation, reportProgress);
+      case 'page-numbers':
+        return await addPageNumbers(
+          target,
+          {
+            position: numPosition,
+            format: numFormat,
+            startNumber: numStart,
+            fontSize: numFontSize,
+            margin: 24,
+            color: '#3f3f46',
+            skipFirst: numSkipFirst
+          },
+          reportProgress
+        );
+      case 'header-footer':
+        return await addHeaderFooter(
+          target,
+          {
+            headerLeft: hfHeaderLeft,
+            headerCenter: hfHeaderCenter,
+            headerRight: hfHeaderRight,
+            footerLeft: hfFooterLeft,
+            footerCenter: hfFooterCenter,
+            footerRight: hfFooterRight,
+            fontSize: hfFontSize,
+            margin: hfMargin,
+            color: hfColor,
+            skipFirst: hfSkipFirst,
+            dividerLine: hfDividerLine
+          },
+          reportProgress
+        );
+      case 'watermark':
+        return await addWatermark(
+          target,
+          {
+            mode: wmMode,
+            text: wmText,
+            imageFile: wmImageFile,
+            opacity: wmOpacity,
+            rotation: wmRotation,
+            fontSize: wmFontSize,
+            color: wmColor,
+            mosaic: wmMosaic
+          },
+          reportProgress
+        );
+      case 'crop':
+        return await cropPdf(target, cropMargins, cropAllPages ? 'all' : currentPage - 1, reportProgress);
+      case 'resize-pages':
+        return await resizePagesPdf(
+          target,
+          {
+            targetSize: resizeTarget,
+            customWidthMm: resizeCustomW,
+            customHeightMm: resizeCustomH,
+            orientation: resizeOrientation,
+            fitMode: resizeFitMode,
+            marginPt: resizeMargin
+          },
+          reportProgress
+        );
+      case 'nup':
+        return await nupPdf(
+          target,
+          {
+            pagesPerSheet: nupPages,
+            sheetSize: nupSheetSize,
+            orientation: nupOrientation,
+            marginPt: nupMargin,
+            drawBorders: nupBorders
+          },
+          reportProgress
+        );
+      case 'booklet':
+        return await bookletPdf(
+          target,
+          {
+            sheetSize: bookletSheetSize,
+            binding: bookletBinding,
+            drawFoldLine: bookletFoldLine
+          },
+          reportProgress
+        );
+      case 'grayscale':
+        return await transformPdfColors(target, colorMode, colorScale, reportProgress);
+      case 'flatten':
+        return await flattenPdf(target, flattenMode, flattenScale, reportProgress);
+      case 'edit-pdf':
+        return await applyEditsToPdf(target, annotations, reportProgress);
+      case 'pdf-forms':
+        return await savePdfForms(target, formFields, newFields, flattenForm, reportProgress);
+      case 'unlock':
+        return await unlockPdf(target, unlockPassword, reportProgress);
+      case 'protect':
+        return await protectPdf(
+          target,
+          protectPassword,
+          protectPassword,
+          allowPrinting,
+          allowCopying,
+          reportProgress
+        );
+      case 'metadata':
+        return await updatePdfMetadata(target, metaMode, metaFields, metaRemoveXmp, reportProgress);
+      case 'sign':
+        return await signPdf(target, signatures, reportProgress);
+      case 'redact':
+        return await redactPdf(target, redactions, reportProgress);
+      case 'ai-summarizer':
+        return await summarizePdf(target, llmProvider, apiKey, summaryLength, reportProgress);
+      case 'translate-pdf':
+        return await translatePdf(target, targetLang, translateProvider, apiKey, reportProgress);
+      case 'pdf-to-markdown':
+        return await pdfToMarkdown(target, mdPageHeaders, reportProgress);
+      default:
+        return null;
+    }
+  };
+
   const handleRun = async () => {
     setProcessing(true);
     setProgress(5);
@@ -309,179 +684,70 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
       let res: ProcessedOutput | null = null;
       const primary = files[0];
 
-      switch (tool.id) {
-        case 'merge':
-          if (files.length < 2) throw new Error('Select at least 2 PDF files to merge.');
-          res = await mergePdfs(files, setProgress);
-          break;
-        case 'split':
-          if (!primary) throw new Error('Upload a PDF to split.');
-          res = await splitPdf(primary, splitMode, splitRanges, splitStep, setProgress);
-          break;
-        case 'remove-pages':
-          if (!primary) throw new Error('Upload a PDF first.');
-          res = await removePagesFromPdf(primary, Array.from(selectedPages), setProgress);
-          break;
-        case 'extract-pages':
-          if (!primary) throw new Error('Upload a PDF first.');
-          res = await extractPagesFromPdf(
-            primary,
-            Array.from(selectedPages).sort((a, b) => a - b),
-            extractAsZip,
-            setProgress
-          );
-          break;
-        case 'organize':
-          if (!primary) throw new Error('Upload a PDF first.');
-          res = await organizePdf(primary, orgPlan, setProgress);
-          break;
-        case 'scan-to-pdf':
-          res = await scanImagesToPdf(scans, scanContrast, scanGrayscale, setProgress);
-          break;
-        case 'compress':
-          if (!primary) throw new Error('Upload a PDF to compress.');
-          res = await compressPdf(primary, compressLevel, setProgress);
-          break;
-        case 'repair':
-          if (!primary) throw new Error('Upload a PDF to repair.');
-          res = await repairPdf(primary, setProgress);
-          break;
-        case 'ocr':
-          if (!primary) throw new Error('Upload a PDF for OCR.');
-          res = await ocrPdf(primary, ocrLang, (p, s) => {
-            setProgress(p);
-            if (s) setStatusText(s);
+      if (tool.id === 'merge') {
+        if (files.length < 2) throw new Error('Select at least 2 PDF files to merge.');
+        res = await mergePdfs(files, setProgress);
+      } else if (tool.id === 'reverse-interleave') {
+        res = await reverseOrInterleavePdf(files, reverseMode, reverseSecondPdf, setProgress);
+      } else if (tool.id === 'scan-to-pdf') {
+        res = await scanImagesToPdf(scans, scanContrast, scanGrayscale, setProgress);
+      } else if (tool.id === 'jpg-to-pdf') {
+        if (files.length === 0) throw new Error('Upload one or more images.');
+        res = await imagesToPdf(files, imgPageSize, imgOrientation, imgMargin, setProgress);
+      } else if (tool.id === 'html-to-pdf') {
+        res = await htmlToPdf(
+          htmlCode,
+          primary ? `${primary.name.replace(/\.[^.]+$/, '')}.pdf` : 'document.pdf',
+          setProgress
+        );
+      } else if (tool.id === 'markdown-to-pdf') {
+        res = await markdownToPdf(
+          markdownCode,
+          primary ? `${primary.name.replace(/\.[^.]+$/, '')}.pdf` : 'document.pdf',
+          setProgress
+        );
+      } else if (tool.id === 'compare') {
+        if (files.length < 2) throw new Error('Upload 2 PDF files to compare.');
+        const cmp = await comparePdfs(files[0], files[1], setProgress);
+        setCompareResults(cmp);
+      } else if (tool.batchable && files.length > 1) {
+        // Batch Processing Mode -> single ZIP output
+        const zip = new JSZip();
+        let totalOriginal = 0;
+        const usedNames = new Set<string>();
+        for (let i = 0; i < files.length; i++) {
+          const f = files[i];
+          totalOriginal += f.size;
+          setStatusText(`Batch ${i + 1} / ${files.length}: ${f.name}`);
+          const singleOut = await runSingleFile(f, (p) => {
+            setProgress(Math.round(((i + p / 100) / files.length) * 90));
           });
-          break;
-        case 'jpg-to-pdf':
-          if (files.length === 0) throw new Error('Upload one or more images.');
-          res = await imagesToPdf(files, imgPageSize, imgOrientation, imgMargin, setProgress);
-          break;
-        case 'word-to-pdf':
-          if (!primary) throw new Error('Upload a .doc or .docx file.');
-          res = await wordToPdf(primary, setProgress);
-          break;
-        case 'powerpoint-to-pdf':
-          if (!primary) throw new Error('Upload a .pptx file.');
-          res = await powerpointToPdf(primary, setProgress);
-          break;
-        case 'excel-to-pdf':
-          if (!primary) throw new Error('Upload an .xlsx, .xls, or .csv file.');
-          res = await excelToPdf(primary, setProgress);
-          break;
-        case 'html-to-pdf':
-          res = await htmlToPdf(htmlCode, primary ? `${primary.name.replace(/\.[^.]+$/, '')}.pdf` : 'document.pdf', setProgress);
-          break;
-        case 'pdf-to-jpg':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToImages(primary, pdfToImgFormat, pdfToImgScale, setProgress);
-          break;
-        case 'pdf-to-word':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToWord(primary, pdfToWordFormat, setProgress);
-          break;
-        case 'pdf-to-powerpoint':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToPowerpoint(primary, setProgress);
-          break;
-        case 'pdf-to-excel':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToExcel(primary, setProgress);
-          break;
-        case 'pdf-to-pdfa':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToPdfA(primary, setProgress);
-          break;
-        case 'rotate':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await rotatePdf(primary, pageRotations, globalRotation, setProgress);
-          break;
-        case 'page-numbers':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await addPageNumbers(
-            primary,
-            {
-              position: numPosition,
-              format: numFormat,
-              startNumber: numStart,
-              fontSize: numFontSize,
-              margin: 24,
-              color: '#3f3f46',
-              skipFirst: numSkipFirst
-            },
-            setProgress
-          );
-          break;
-        case 'watermark':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await addWatermark(
-            primary,
-            {
-              mode: wmMode,
-              text: wmText,
-              imageFile: wmImageFile,
-              opacity: wmOpacity,
-              rotation: wmRotation,
-              fontSize: wmFontSize,
-              color: wmColor,
-              mosaic: wmMosaic
-            },
-            setProgress
-          );
-          break;
-        case 'crop':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await cropPdf(primary, cropMargins, cropAllPages ? 'all' : currentPage - 1, setProgress);
-          break;
-        case 'edit-pdf':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await applyEditsToPdf(primary, annotations, setProgress);
-          break;
-        case 'pdf-forms':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await savePdfForms(primary, formFields, newFields, flattenForm, setProgress);
-          break;
-        case 'unlock':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await unlockPdf(primary, unlockPassword, setProgress);
-          break;
-        case 'protect':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await protectPdf(
-            primary,
-            protectPassword,
-            protectPassword,
-            allowPrinting,
-            allowCopying,
-            setProgress
-          );
-          break;
-        case 'sign':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await signPdf(primary, signatures, setProgress);
-          break;
-        case 'redact':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await redactPdf(primary, redactions, setProgress);
-          break;
-        case 'compare': {
-          if (files.length < 2) throw new Error('Upload 2 PDF files to compare.');
-          const cmp = await comparePdfs(files[0], files[1], setProgress);
-          setCompareResults(cmp);
-          break;
+          if (singleOut) {
+            let entryName = singleOut.filename;
+            let suffix = 2;
+            while (usedNames.has(entryName)) {
+              const dot = singleOut.filename.lastIndexOf('.');
+              entryName =
+                dot > 0
+                  ? `${singleOut.filename.slice(0, dot)}_${suffix}${singleOut.filename.slice(dot)}`
+                  : `${singleOut.filename}_${suffix}`;
+              suffix++;
+            }
+            usedNames.add(entryName);
+            zip.file(entryName, await singleOut.blob.arrayBuffer());
+          }
         }
-        case 'ai-summarizer':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await summarizePdf(primary, llmProvider, apiKey, summaryLength, setProgress);
-          break;
-        case 'translate-pdf':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await translatePdf(primary, targetLang, translateProvider, apiKey, setProgress);
-          break;
-        case 'pdf-to-markdown':
-          if (!primary) throw new Error('Upload a PDF.');
-          res = await pdfToMarkdown(primary, mdPageHeaders, setProgress);
-          break;
+        const zipBlob = await zip.generateAsync({ type: 'blob' });
+        setProgress(100);
+        res = {
+          blob: zipBlob,
+          filename: `${tool.id}_batch_${files.length}_files.zip`,
+          originalSize: totalOriginal,
+          summary: `Batch processed ${files.length} PDF files into a single ZIP archive.`
+        };
+      } else {
+        if (!primary) throw new Error('Upload a file first.');
+        res = await runSingleFile(primary, setProgress);
       }
 
       if (res) setOutput(res);
@@ -496,11 +762,22 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
   const canRun =
     tool.id === 'html-to-pdf'
       ? htmlCode.trim().length > 0
-      : tool.id === 'scan-to-pdf'
-        ? scans.length > 0
-        : tool.id === 'merge' || tool.id === 'compare'
-          ? files.length >= 2
-          : files.length > 0;
+      : tool.id === 'markdown-to-pdf'
+        ? markdownCode.trim().length > 0
+        : tool.id === 'scan-to-pdf'
+          ? scans.length > 0
+          : tool.id === 'merge' ||
+              tool.id === 'compare' ||
+              (tool.id === 'reverse-interleave' && reverseMode === 'interleave')
+            ? files.length >= 2
+            : files.length > 0;
+
+  const primaryIsPdf = Boolean(
+    files[0] && (files[0].type === 'application/pdf' || files[0].name.toLowerCase().endsWith('.pdf'))
+  );
+  const outputIsPdf = Boolean(
+    output && (output.blob.type === 'application/pdf' || output.filename.toLowerCase().endsWith('.pdf'))
+  );
 
   return (
     <div className="space-y-6">
@@ -521,9 +798,25 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">{tool.description}</p>
           </div>
         </div>
-        <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-1 font-mono text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
-          local-only
-        </span>
+        <div className="flex items-center gap-2">
+          {primaryIsPdf && (
+            <button
+              type="button"
+              onClick={openInspector}
+              className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 transition hover:border-zinc-900 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:border-zinc-500"
+            >
+              <Info className="h-3 w-3" /> Inspect PDF
+            </button>
+          )}
+          {tool.batchable && (
+            <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-1 font-mono text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+              {files.length > 1 ? `batch (${files.length} -> ZIP)` : 'batch-ready'}
+            </span>
+          )}
+          <span className="rounded-full border border-zinc-200 bg-white px-2.5 py-1 font-mono text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+            local-only
+          </span>
+        </div>
       </div>
 
       {/* Main 2-column workspace */}
@@ -545,18 +838,39 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                 className="w-full rounded-xl border border-zinc-200 bg-white p-4 font-mono text-xs text-zinc-800 focus:border-zinc-900 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
               />
             </div>
+          ) : tool.id === 'markdown-to-pdf' ? (
+            <div className="space-y-3">
+              <DropZone
+                accept={tool.accept}
+                files={files}
+                onFilesChange={setFiles}
+                label="Drop a .md file, or write Markdown directly below"
+              />
+              <textarea
+                value={markdownCode}
+                onChange={(e) => setMarkdownCode(e.target.value)}
+                rows={14}
+                className="w-full rounded-xl border border-zinc-200 bg-white p-4 font-mono text-xs text-zinc-800 focus:border-zinc-900 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+              />
+            </div>
           ) : (
             <DropZone
               accept={tool.accept}
-              multiple={tool.multiple}
+              multiple={Boolean(tool.multiple || tool.batchable)}
               files={files}
               onFilesChange={setFiles}
               label={
                 tool.id === 'compare'
                   ? 'Drop 2 PDF files to compare (Original first, Revised second)'
-                  : tool.multiple
-                    ? `Drop ${tool.name.includes('JPG') ? 'images' : 'files'} here or click to browse`
-                    : 'Drop your file here or click to browse'
+                  : tool.id === 'reverse-interleave'
+                    ? reverseMode === 'interleave'
+                      ? 'Drop 2 PDFs to interleave (Odd pages first, Even pages second)'
+                      : 'Drop a PDF file to reverse its page order'
+                    : tool.batchable
+                      ? 'Drop one PDF, or multiple PDFs for batch ZIP processing'
+                      : tool.multiple
+                        ? `Drop ${tool.name.includes('JPG') ? 'images' : 'files'} here or click to browse`
+                        : 'Drop your file here or click to browse'
               }
             />
           )}
@@ -622,6 +936,8 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
             <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900/60">
               <p className="mb-3 text-xs text-zinc-500">
                 {tool.id === 'remove-pages' && 'Click pages to mark them for removal.'}
+                {tool.id === 'remove-blank-pages' &&
+                  `Detected ${selectedPages.size} blank page(s) at <= ${blankThreshold}% ink coverage. Click any page to toggle removal.`}
                 {tool.id === 'extract-pages' && 'Click pages to select them for extraction.'}
                 {tool.id === 'rotate' && 'Click any page to rotate it 90° clockwise.'}
                 {tool.id === 'organize' && 'Reorder, rotate, or delete individual pages.'}
@@ -716,7 +1032,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                         }}
                         className={`flex flex-col items-center rounded-lg border p-2 transition ${
                           isSelected
-                            ? tool.id === 'remove-pages'
+                            ? tool.id === 'remove-pages' || tool.id === 'remove-blank-pages'
                               ? 'border-rose-500 bg-rose-50/60 dark:bg-rose-950/30'
                               : 'border-zinc-900 bg-zinc-100 dark:border-zinc-200 dark:bg-zinc-800'
                             : 'border-zinc-200 bg-zinc-50 hover:border-zinc-400 dark:border-zinc-800 dark:bg-zinc-950'
@@ -731,6 +1047,17 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                         <span className="mt-1.5 font-mono text-[11px] text-zinc-600 dark:text-zinc-400">
                           Page {idx + 1} {rot ? `(${rot}°)` : ''}
                         </span>
+                        {tool.id === 'remove-blank-pages' && inkCoverages[idx] !== undefined && (
+                          <span
+                            className={`mt-0.5 rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
+                              isSelected
+                                ? 'bg-rose-100 text-rose-700 dark:bg-rose-900/50 dark:text-rose-300'
+                                : 'bg-zinc-200/70 text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400'
+                            }`}
+                          >
+                            {inkCoverages[idx]}% ink{isSelected ? ' (remove)' : ''}
+                          </span>
+                        )}
                       </button>
                     );
                   })}
@@ -1001,6 +1328,93 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                 </div>
               )}
 
+              {/* Split by File Size */}
+              {tool.id === 'split-by-size' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Maximum Size per Part (MB)</label>
+                    <input
+                      type="number"
+                      min={0.2}
+                      max={200}
+                      step={0.5}
+                      value={splitMaxMb}
+                      onChange={(e) => setSplitMaxMb(Math.max(0.2, Number(e.target.value) || 1))}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[1, 2, 5, 10, 25].map((mb) => (
+                      <button
+                        key={mb}
+                        type="button"
+                        onClick={() => setSplitMaxMb(mb)}
+                        className={`rounded-md border px-2 py-1 font-mono text-[11px] ${
+                          splitMaxMb === mb
+                            ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                            : 'border-zinc-200 dark:border-zinc-800'
+                        }`}
+                      >
+                        {mb} MB
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Remove Blank Pages */}
+              {tool.id === 'remove-blank-pages' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">
+                      Blank Ink Threshold ({blankThreshold}%)
+                    </label>
+                    <input
+                      type="range"
+                      min={0.1}
+                      max={5}
+                      step={0.1}
+                      value={blankThreshold}
+                      onChange={(e) => setBlankThreshold(Number(e.target.value))}
+                      className="w-full"
+                    />
+                    <p className="mt-1 text-[11px] text-zinc-500">
+                      Pages with &lt;= {blankThreshold}% non-white pixels are flagged automatically.
+                    </p>
+                  </div>
+                  <p className="rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-[11px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400">
+                    Marked for removal: {selectedPages.size} / {thumbnails.length} page(s)
+                  </p>
+                </div>
+              )}
+
+              {/* Reverse & Interleave */}
+              {tool.id === 'reverse-interleave' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Mode</label>
+                    <select
+                      value={reverseMode}
+                      onChange={(e) => setReverseMode(e.target.value as 'reverse' | 'interleave')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="reverse">Reverse Page Order (1 PDF)</option>
+                      <option value="interleave">Alternate & Interleave (2 PDFs)</option>
+                    </select>
+                  </div>
+                  {reverseMode === 'interleave' && (
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={reverseSecondPdf}
+                        onChange={(e) => setReverseSecondPdf(e.target.checked)}
+                      />
+                      Reverse 2nd PDF order (for back-side simplex scans)
+                    </label>
+                  )}
+                </div>
+              )}
+
               {/* Compress PDF */}
               {tool.id === 'compress' && (
                 <div className="space-y-2">
@@ -1008,7 +1422,8 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                     [
                       ['low', 'Low (Lossless)', 'Optimizes internal streams, preserves vector text.'],
                       ['recommended', 'Recommended', 'Balanced visual quality and solid size reduction.'],
-                      ['extreme', 'Extreme', 'Maximum compression for email/upload limits.']
+                      ['extreme', 'Extreme', 'Maximum compression for email/upload limits.'],
+                      ['target-size', 'Target File Size (MB)', 'Auto-tunes quality to stay under your MB limit.']
                     ] as const
                   ).map(([id, label, desc]) => (
                     <button
@@ -1025,6 +1440,36 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                       <p className="mt-0.5 text-[11px] text-zinc-500">{desc}</p>
                     </button>
                   ))}
+                  {compressLevel === 'target-size' && (
+                    <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+                      <label className="block text-zinc-500">Target Max Size (MB)</label>
+                      <input
+                        type="number"
+                        min={0.1}
+                        max={100}
+                        step={0.1}
+                        value={compressTargetMb}
+                        onChange={(e) => setCompressTargetMb(Math.max(0.1, Number(e.target.value) || 0.5))}
+                        className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-900"
+                      />
+                      <div className="flex flex-wrap gap-1">
+                        {[0.5, 1, 2, 5, 10].map((mb) => (
+                          <button
+                            key={mb}
+                            type="button"
+                            onClick={() => setCompressTargetMb(mb)}
+                            className={`rounded border px-2 py-0.5 font-mono text-[10px] ${
+                              compressTargetMb === mb
+                                ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                                : 'border-zinc-200 dark:border-zinc-700'
+                            }`}
+                          >
+                            {mb} MB
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1116,6 +1561,36 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                 </div>
               )}
 
+              {/* Extract Images */}
+              {tool.id === 'extract-images' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Output Format</label>
+                    <select
+                      value={extractImgFormat}
+                      onChange={(e) => setExtractImgFormat(e.target.value as 'png' | 'jpeg')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="png">PNG (Lossless)</option>
+                      <option value="jpeg">JPG (Smaller)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">
+                      Skip tiny icons/masks (&lt; {extractImgMinDim}px)
+                    </label>
+                    <input
+                      type="range"
+                      min={1}
+                      max={150}
+                      value={extractImgMinDim}
+                      onChange={(e) => setExtractImgMinDim(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              )}
+
               {/* PDF to Word */}
               {tool.id === 'pdf-to-word' && (
                 <div className="space-y-3 text-xs">
@@ -1130,6 +1605,527 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                       <option value="doc">.doc (Word 97-2003 Compatible)</option>
                     </select>
                   </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={convertOcrFallback}
+                      onChange={(e) => setConvertOcrFallback(e.target.checked)}
+                    />
+                    OCR fallback for scanned pages
+                  </label>
+                  {convertOcrFallback && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">OCR Language</label>
+                      <select
+                        value={convertOcrLang}
+                        onChange={(e) => setConvertOcrLang(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value="eng">English</option>
+                        <option value="afr">Afrikaans</option>
+                        <option value="fra">French</option>
+                        <option value="spa">Spanish</option>
+                        <option value="deu">German</option>
+                        <option value="por">Portuguese</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PDF to Excel */}
+              {tool.id === 'pdf-to-excel' && (
+                <div className="space-y-3 text-xs">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={convertOcrFallback}
+                      onChange={(e) => setConvertOcrFallback(e.target.checked)}
+                    />
+                    OCR fallback for scanned tables
+                  </label>
+                  {convertOcrFallback && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">OCR Language</label>
+                      <select
+                        value={convertOcrLang}
+                        onChange={(e) => setConvertOcrLang(e.target.value)}
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value="eng">English</option>
+                        <option value="afr">Afrikaans</option>
+                        <option value="fra">French</option>
+                        <option value="spa">Spanish</option>
+                        <option value="deu">German</option>
+                        <option value="por">Portuguese</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* PDF to Text / JSON */}
+              {tool.id === 'pdf-to-text' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Output Format</label>
+                    <select
+                      value={pdfToTextFormat}
+                      onChange={(e) => setPdfToTextFormat(e.target.value as 'txt' | 'json')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="txt">Plain Text (.txt)</option>
+                      <option value="json">Structured JSON (.json)</option>
+                    </select>
+                  </div>
+                  {pdfToTextFormat === 'txt' && (
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={pdfToTextSeparators}
+                        onChange={(e) => setPdfToTextSeparators(e.target.checked)}
+                      />
+                      Include page separators (`--- Page N ---`)
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {/* Header & Footer */}
+              {tool.id === 'header-footer' && (
+                <div className="space-y-2.5 text-xs">
+                  <p className="text-[11px] text-zinc-500">
+                    Tokens: <code className="font-mono">{'{page}'}</code>,{' '}
+                    <code className="font-mono">{'{total}'}</code>,{' '}
+                    <code className="font-mono">{'{filename}'}</code>,{' '}
+                    <code className="font-mono">{'{date}'}</code>
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      value={hfHeaderLeft}
+                      onChange={(e) => setHfHeaderLeft(e.target.value)}
+                      placeholder="Header L"
+                      className="rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                    <input
+                      type="text"
+                      value={hfHeaderCenter}
+                      onChange={(e) => setHfHeaderCenter(e.target.value)}
+                      placeholder="Header C"
+                      className="rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                    <input
+                      type="text"
+                      value={hfHeaderRight}
+                      onChange={(e) => setHfHeaderRight(e.target.value)}
+                      placeholder="Header R"
+                      className="rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      value={hfFooterLeft}
+                      onChange={(e) => setHfFooterLeft(e.target.value)}
+                      placeholder="Footer L"
+                      className="rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                    <input
+                      type="text"
+                      value={hfFooterCenter}
+                      onChange={(e) => setHfFooterCenter(e.target.value)}
+                      placeholder="Footer C"
+                      className="rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                    <input
+                      type="text"
+                      value={hfFooterRight}
+                      onChange={(e) => setHfFooterRight(e.target.value)}
+                      placeholder="Footer R"
+                      className="rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Font ({hfFontSize}pt)</label>
+                      <input
+                        type="range"
+                        min={7}
+                        max={16}
+                        value={hfFontSize}
+                        onChange={(e) => setHfFontSize(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Margin ({hfMargin}pt)</label>
+                      <input
+                        type="range"
+                        min={14}
+                        max={54}
+                        value={hfMargin}
+                        onChange={(e) => setHfMargin(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Text Color</label>
+                    <input
+                      type="color"
+                      value={hfColor}
+                      onChange={(e) => setHfColor(e.target.value)}
+                      className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={hfDividerLine}
+                      onChange={(e) => setHfDividerLine(e.target.checked)}
+                    />
+                    Draw subtle divider rule
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={hfSkipFirst}
+                      onChange={(e) => setHfSkipFirst(e.target.checked)}
+                    />
+                    Skip cover page (page 1)
+                  </label>
+                </div>
+              )}
+
+              {/* Resize Pages */}
+              {tool.id === 'resize-pages' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Target Page Size</label>
+                    <select
+                      value={resizeTarget}
+                      onChange={(e) => setResizeTarget(e.target.value as SheetSizeOption | 'custom')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="a4">A4 (210 x 297 mm)</option>
+                      <option value="letter">US Letter (8.5 x 11 in)</option>
+                      <option value="legal">US Legal (8.5 x 14 in)</option>
+                      <option value="a3">A3 (297 x 420 mm)</option>
+                      <option value="a5">A5 (148 x 210 mm)</option>
+                      <option value="custom">Custom (mm)</option>
+                    </select>
+                  </div>
+                  {resizeTarget === 'custom' && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="mb-1 block text-zinc-500">Width (mm)</label>
+                        <input
+                          type="number"
+                          min={50}
+                          max={2000}
+                          value={resizeCustomW}
+                          onChange={(e) => setResizeCustomW(Number(e.target.value) || 210)}
+                          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-zinc-500">Height (mm)</label>
+                        <input
+                          type="number"
+                          min={50}
+                          max={2000}
+                          value={resizeCustomH}
+                          onChange={(e) => setResizeCustomH(Number(e.target.value) || 297)}
+                          className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Orientation</label>
+                    <select
+                      value={resizeOrientation}
+                      onChange={(e) =>
+                        setResizeOrientation(e.target.value as 'auto' | 'portrait' | 'landscape')
+                      }
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="auto">Auto (Preserve Each Page)</option>
+                      <option value="portrait">Force Portrait</option>
+                      <option value="landscape">Force Landscape</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Scaling Mode</label>
+                    <select
+                      value={resizeFitMode}
+                      onChange={(e) =>
+                        setResizeFitMode(e.target.value as 'contain' | 'cover' | 'stretch')
+                      }
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="contain">Fit (No Cropping)</option>
+                      <option value="cover">Fill (Edge-to-Edge)</option>
+                      <option value="stretch">Stretch to Fill</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Margin ({resizeMargin}pt)</label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={60}
+                      value={resizeMargin}
+                      onChange={(e) => setResizeMargin(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* N-Up Layout */}
+              {tool.id === 'nup' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Pages per Sheet</label>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {([2, 4, 6, 9] as const).map((n) => (
+                        <button
+                          key={n}
+                          type="button"
+                          onClick={() => setNupPages(n)}
+                          className={`rounded-lg border py-2 font-mono ${
+                            nupPages === n
+                              ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                              : 'border-zinc-200 dark:border-zinc-800'
+                          }`}
+                        >
+                          {n}-up
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Sheet Size</label>
+                      <select
+                        value={nupSheetSize}
+                        onChange={(e) => setNupSheetSize(e.target.value as 'a4' | 'letter')}
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value="a4">A4</option>
+                        <option value="letter">US Letter</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Orientation</label>
+                      <select
+                        value={nupOrientation}
+                        onChange={(e) =>
+                          setNupOrientation(e.target.value as 'auto' | 'portrait' | 'landscape')
+                        }
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value="auto">Auto</option>
+                        <option value="portrait">Portrait</option>
+                        <option value="landscape">Landscape</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Margin ({nupMargin}pt)</label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={40}
+                      value={nupMargin}
+                      onChange={(e) => setNupMargin(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={nupBorders}
+                      onChange={(e) => setNupBorders(e.target.checked)}
+                    />
+                    Draw thin borders around each page
+                  </label>
+                </div>
+              )}
+
+              {/* Booklet Maker */}
+              {tool.id === 'booklet' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Paper Size (Folded in Half)</label>
+                    <select
+                      value={bookletSheetSize}
+                      onChange={(e) => setBookletSheetSize(e.target.value as 'a4' | 'letter')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="a4">A4 Landscape (A5 Booklet)</option>
+                      <option value="letter">US Letter Landscape (Half-Letter)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Binding Edge</label>
+                    <select
+                      value={bookletBinding}
+                      onChange={(e) => setBookletBinding(e.target.value as 'left' | 'right')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="left">Left Edge (Standard LTR)</option>
+                      <option value="right">Right Edge (RTL)</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={bookletFoldLine}
+                      onChange={(e) => setBookletFoldLine(e.target.checked)}
+                    />
+                    Include dashed center fold guide
+                  </label>
+                </div>
+              )}
+
+              {/* Grayscale / Invert */}
+              {tool.id === 'grayscale' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Color Transform</label>
+                    <select
+                      value={colorMode}
+                      onChange={(e) => setColorMode(e.target.value as ColorTransformMode)}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="grayscale">Grayscale (Print-friendly)</option>
+                      <option value="invert">Invert Colors (Dark Mode Reading)</option>
+                      <option value="high-contrast">High-Contrast Black & White</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Render Quality ({colorScale}x)</label>
+                    <select
+                      value={colorScale}
+                      onChange={(e) => setColorScale(Number(e.target.value))}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value={1.25}>Fast (90 DPI)</option>
+                      <option value={1.75}>Balanced (126 DPI)</option>
+                      <option value={2.25}>Crisp (162 DPI)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Flatten PDF */}
+              {tool.id === 'flatten' && (
+                <div className="space-y-3 text-xs">
+                  {(
+                    [
+                      ['forms', 'Flatten Forms Only (Vector)', 'Locks interactive form fields while keeping selectable text.'],
+                      ['full', 'Full Visual Flatten (Rasterize)', 'Permanently bakes all annotations, layers, comments, and signatures.']
+                    ] as const
+                  ).map(([id, label, desc]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setFlattenMode(id)}
+                      className={`w-full rounded-lg border p-3 text-left transition ${
+                        flattenMode === id
+                          ? 'border-zinc-900 bg-zinc-50 dark:border-zinc-200 dark:bg-zinc-800/60'
+                          : 'border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      <p className="font-semibold text-zinc-900 dark:text-zinc-100">{label}</p>
+                      <p className="mt-0.5 text-[11px] text-zinc-500">{desc}</p>
+                    </button>
+                  ))}
+                  {flattenMode === 'full' && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Raster DPI Quality</label>
+                      <select
+                        value={flattenScale}
+                        onChange={(e) => setFlattenScale(Number(e.target.value))}
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value={1.5}>Standard (108 DPI)</option>
+                        <option value={2}>High (144 DPI)</option>
+                        <option value={2.5}>Print (180 DPI)</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Edit / Strip Metadata */}
+              {tool.id === 'metadata' && (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMetaMode('strip')}
+                      className={`rounded-lg border py-2 font-medium ${
+                        metaMode === 'strip'
+                          ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                          : 'border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      Strip All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMetaMode('edit')}
+                      className={`rounded-lg border py-2 font-medium ${
+                        metaMode === 'edit'
+                          ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                          : 'border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      Edit Fields
+                    </button>
+                  </div>
+                  {metaMode === 'strip' ? (
+                    <p className="text-[11px] text-zinc-500">
+                      Removes Author, Title, Subject, Keywords, Creator, Producer, timestamps, and hidden XMP metadata streams.
+                    </p>
+                  ) : (
+                    <div className="space-y-2">
+                      {(
+                        [
+                          ['title', 'Title'],
+                          ['author', 'Author'],
+                          ['subject', 'Subject'],
+                          ['keywords', 'Keywords (comma-separated)'],
+                          ['creator', 'Creator'],
+                          ['producer', 'Producer']
+                        ] as const
+                      ).map(([key, label]) => (
+                        <div key={key}>
+                          <label className="mb-0.5 block text-[11px] text-zinc-500">{label}</label>
+                          <input
+                            type="text"
+                            value={metaFields[key]}
+                            onChange={(e) =>
+                              setMetaFields((prev) => ({ ...prev, [key]: e.target.value }))
+                            }
+                            className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-950"
+                          />
+                        </div>
+                      ))}
+                      <label className="flex items-center gap-2 pt-1">
+                        <input
+                          type="checkbox"
+                          checked={metaRemoveXmp}
+                          onChange={(e) => setMetaRemoveXmp(e.target.checked)}
+                        />
+                        Also remove hidden XMP stream
+                      </label>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1418,7 +2414,19 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
               {tool.id === 'pdf-forms' && (
                 <div className="space-y-3 text-xs">
                   <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
-                    <p className="font-medium text-zinc-700 dark:text-zinc-300">Add New Field (Page 1)</p>
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-medium text-zinc-700 dark:text-zinc-300">Add New Field</p>
+                      <label className="flex items-center gap-1 text-[11px] text-zinc-500">
+                        Page
+                        <input
+                          type="number"
+                          min={1}
+                          value={newFieldPage}
+                          onChange={(e) => setNewFieldPage(Math.max(1, Number(e.target.value) || 1))}
+                          className="w-12 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-center dark:border-zinc-700 dark:bg-zinc-900"
+                        />
+                      </label>
+                    </div>
                     <input
                       type="text"
                       value={newFieldName}
@@ -1445,7 +2453,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                               id: crypto.randomUUID(),
                               name: `${newFieldName.trim()}_${prev.length + 1}`,
                               type: newFieldType,
-                              pageIndex: 0,
+                              pageIndex: Math.max(0, newFieldPage - 1),
                               x: 0.1,
                               y: 0.12 + prev.length * 0.07,
                               w: 0.35,
@@ -1682,11 +2690,56 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({ tool, onBack }) =>
                   <Download className="h-3.5 w-3.5" />
                   Download {output.filename} ({formatBytes(output.blob.size)})
                 </button>
+
+                {outputIsPdf && onContinueWithTool && (
+                  <div className="mt-3 border-t border-emerald-200/70 pt-3 dark:border-emerald-900/50">
+                    <label className="mb-1.5 block text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                      Continue with another tool
+                    </label>
+                    <div className="flex gap-1.5">
+                      <select
+                        value={chainTarget}
+                        onChange={(e) => setChainTarget(e.target.value as ToolId)}
+                        className="min-w-0 flex-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        {CHAIN_TARGETS.filter((id) => id !== tool.id).map((id) => {
+                          const t = TOOLS.find((x) => x.id === id);
+                          return t ? (
+                            <option key={id} value={id}>
+                              {t.name}
+                            </option>
+                          ) : null;
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextFile = new File([output.blob], output.filename, {
+                            type: 'application/pdf'
+                          });
+                          onContinueWithTool(chainTarget, nextFile);
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-zinc-900 px-2.5 py-1.5 text-xs font-medium text-white transition hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+                      >
+                        Go <ArrowUpRight className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
         </div>
       </div>
+
+      {inspectorOpen && files[0] && (
+        <PdfInspectorDrawer
+          filename={files[0].name}
+          info={inspectorInfo}
+          loading={inspectorLoading}
+          onClose={() => setInspectorOpen(false)}
+        />
+      )}
     </div>
   );
 };

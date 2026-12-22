@@ -4,7 +4,22 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>pdfsareok. | Minimalist Client-Side PDF Suite</title>
-    <meta name="description" content="Every PDF tool you need in one minimalistic, 100% client-side workspace. Merge, split, compress, OCR, convert, edit, sign, redact, and more. Files never leave your browser." />
+    <meta name="description" content="Every PDF tool you need in one minimalistic, 100% client-side workspace. Merge, split, compress, OCR, convert, impose, flatten, sanitize, edit, sign, redact, and more. Files never leave your browser." />
+    <meta name="theme-color" content="#18181b" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="manifest" href="/manifest.json" />
+    <script>
+      // Restore deep link path redirected by GitHub Pages 404.html
+      (function () {
+        var redirect = sessionStorage.getItem('pdfsareok_spa_redirect');
+        if (redirect) {
+          sessionStorage.removeItem('pdfsareok_spa_redirect');
+          if (redirect.startsWith('/') && redirect !== '/') {
+            window.history.replaceState(null, '', redirect);
+          }
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />

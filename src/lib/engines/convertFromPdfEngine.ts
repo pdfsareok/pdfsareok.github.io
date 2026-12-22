@@ -3,16 +3,85 @@ import JSZip from 'jszip';
 import { Document, Packer, Paragraph, HeadingLevel, TextRun } from 'docx';
 import PptxGenJS from 'pptxgenjs';
 import * as XLSX from 'xlsx';
+import { createWorker } from 'tesseract.js';
 import { ProcessedOutput } from '../../types/tools';
 import {
   extractStructuredText,
   loadPdfJsDocument,
   renderPageToCanvas,
-  stripExtension
+  stripExtension,
+  type PageTextContent
 } from '../pdfjs';
 import { buildWordDocBlob, type WordPageContent } from '../docFormat';
 
 export type WordFormatOption = 'docx' | 'doc';
+
+async function extractPagesWithOptionalOcr(
+  file: File,
+  ocrFallback: boolean,
+  ocrLang: string,
+  onProgress?: (pct: number) => void
+): Promise<{ pages: PageTextContent[]; ocrPagesCount: number }> {
+  const pages = await extractStructuredText(file);
+  if (!ocrFallback) {
+    return { pages, ocrPagesCount: 0 };
+  }
+
+  const sparsePageIndices = pages
+    .map((p, idx) => ({ idx, len: p.plainText.trim().length }))
+    .filter((x) => x.len < 15)
+    .map((x) => x.idx);
+
+  if (sparsePageIndices.length === 0) {
+    return { pages, ocrPagesCount: 0 };
+  }
+
+  const bytes = await file.arrayBuffer();
+  const pdfDoc = await loadPdfJsDocument(bytes);
+  const worker = await createWorker(ocrLang || 'eng');
+
+  try {
+    for (let k = 0; k < sparsePageIndices.length; k++) {
+      const idx = sparsePageIndices[k];
+      const pageNum = idx + 1;
+      const scale = 2.0;
+      const canvas = await renderPageToCanvas(pdfDoc, pageNum, scale);
+      const { data } = await worker.recognize(canvas);
+
+      const items = [];
+      for (const block of data.blocks || []) {
+        for (const para of block.paragraphs) {
+          for (const line of para.lines) {
+            for (const word of line.words) {
+              const t = word.text.trim();
+              if (!t) continue;
+              const h = Math.max(8, (word.bbox.y1 - word.bbox.y0) / scale);
+              items.push({
+                str: t,
+                x: word.bbox.x0 / scale,
+                y: word.bbox.y0 / scale,
+                width: (word.bbox.x1 - word.bbox.x0) / scale,
+                height: h,
+                fontSize: h
+              });
+            }
+          }
+        }
+      }
+
+      pages[idx] = {
+        ...pages[idx],
+        items,
+        plainText: data.text.trim()
+      };
+      onProgress?.(20 + Math.round(((k + 1) / sparsePageIndices.length) * 40));
+    }
+  } finally {
+    await worker.terminate();
+  }
+
+  return { pages, ocrPagesCount: sparsePageIndices.length };
+}
 
 export async function pdfToImages(
   file: File,
@@ -63,10 +132,16 @@ export async function pdfToImages(
 export async function pdfToWord(
   file: File,
   format: WordFormatOption = 'docx',
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  options?: { ocrFallback?: boolean; ocrLang?: string }
 ): Promise<ProcessedOutput> {
-  onProgress?.(20);
-  const pages = await extractStructuredText(file);
+  onProgress?.(15);
+  const { pages, ocrPagesCount } = await extractPagesWithOptionalOcr(
+    file,
+    Boolean(options?.ocrFallback),
+    options?.ocrLang || 'eng',
+    onProgress
+  );
   const structuredPages: WordPageContent[] = [];
   const children: Paragraph[] = [];
 
@@ -109,8 +184,10 @@ export async function pdfToWord(
     if (format === 'docx' && i < pages.length - 1) {
       children.push(new Paragraph({ pageBreakBefore: true }));
     }
-    onProgress?.(20 + Math.round(((i + 1) / pages.length) * 65));
+    onProgress?.(60 + Math.round(((i + 1) / pages.length) * 30));
   }
+
+  const ocrNote = ocrPagesCount > 0 ? ` (OCR applied to ${ocrPagesCount} scanned page(s))` : '';
 
   if (format === 'doc') {
     const blob = buildWordDocBlob(structuredPages);
@@ -119,7 +196,7 @@ export async function pdfToWord(
       blob,
       filename: `${stripExtension(file.name)}.doc`,
       originalSize: file.size,
-      summary: `Converted ${pages.length} PDF page(s) to an editable Word (.doc) document.`
+      summary: `Converted ${pages.length} PDF page(s) to an editable Word (.doc) document.${ocrNote}`
     };
   }
 
@@ -133,7 +210,7 @@ export async function pdfToWord(
     blob,
     filename: `${stripExtension(file.name)}.docx`,
     originalSize: file.size,
-    summary: `Converted ${pages.length} PDF page(s) to an editable Word (.docx) document.`
+    summary: `Converted ${pages.length} PDF page(s) to an editable Word (.docx) document.${ocrNote}`
   };
 }
 
@@ -173,10 +250,16 @@ export async function pdfToPowerpoint(
 
 export async function pdfToExcel(
   file: File,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  options?: { ocrFallback?: boolean; ocrLang?: string }
 ): Promise<ProcessedOutput> {
-  onProgress?.(20);
-  const pages = await extractStructuredText(file);
+  onProgress?.(15);
+  const { pages, ocrPagesCount } = await extractPagesWithOptionalOcr(
+    file,
+    Boolean(options?.ocrFallback),
+    options?.ocrLang || 'eng',
+    onProgress
+  );
   const workbook = XLSX.utils.book_new();
 
   pages.forEach((page, idx) => {
@@ -232,13 +315,14 @@ export async function pdfToExcel(
 
   const outArray = XLSX.write(workbook, { bookType: 'xlsx', type: 'array' });
   onProgress?.(100);
+  const ocrNote = ocrPagesCount > 0 ? ` (OCR applied to ${ocrPagesCount} scanned page(s))` : '';
   return {
     blob: new Blob([outArray], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     }),
     filename: `${stripExtension(file.name)}.xlsx`,
     originalSize: file.size,
-    summary: `Extracted tables and rows across ${pages.length} worksheet(s).`
+    summary: `Extracted tables and rows across ${pages.length} worksheet(s).${ocrNote}`
   };
 }
 

@@ -300,3 +300,201 @@ export async function htmlToPdf(
   onProgress?.(100);
   return res;
 }
+
+function escapeHtmlMd(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function renderInlineMarkdown(line: string): string {
+  let out = escapeHtmlMd(line);
+  // Inline code
+  out = out.replace(/`([^`]+)`/g, '<code>$1</code>');
+  // Bold + italic
+  out = out.replace(/\*\*\*([^*]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+  // Bold
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  out = out.replace(/__([^_]+)__/g, '<strong>$1</strong>');
+  // Italic
+  out = out.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+  out = out.replace(/_([^_]+)_/g, '<em>$1</em>');
+  // Strikethrough
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>');
+  // Links [label](url)
+  out = out.replace(
+    /\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g,
+    '<a href="$2" style="color:#e11d48;text-decoration:underline;">$1</a>'
+  );
+  return out;
+}
+
+export function markdownToHtml(md: string): string {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const html: string[] = [];
+  let inCode = false;
+  let codeLines: string[] = [];
+  let inUl = false;
+  let inOl = false;
+
+  const closeLists = () => {
+    if (inUl) {
+      html.push('</ul>');
+      inUl = false;
+    }
+    if (inOl) {
+      html.push('</ol>');
+      inOl = false;
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+
+    if (raw.trim().startsWith('```')) {
+      closeLists();
+      if (!inCode) {
+        inCode = true;
+        codeLines = [];
+      } else {
+        html.push(`<pre><code>${escapeHtmlMd(codeLines.join('\n'))}</code></pre>`);
+        inCode = false;
+      }
+      continue;
+    }
+
+    if (inCode) {
+      codeLines.push(raw);
+      continue;
+    }
+
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      closeLists();
+      continue;
+    }
+
+    // Markdown table detection
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1].trim())
+    ) {
+      closeLists();
+      const splitRow = (r: string) =>
+        r
+          .trim()
+          .replace(/^\|/, '')
+          .replace(/\|$/, '')
+          .split('|')
+          .map((c) => c.trim());
+
+      const headers = splitRow(trimmed);
+      i++; // skip separator line
+      const rows: string[][] = [];
+      while (i + 1 < lines.length && lines[i + 1].trim().includes('|')) {
+        i++;
+        rows.push(splitRow(lines[i]));
+      }
+      html.push(
+        `<table><thead><tr>${headers.map((h) => `<th>${renderInlineMarkdown(h)}</th>`).join('')}</tr></thead><tbody>${rows
+          .map((r) => `<tr>${r.map((c) => `<td>${renderInlineMarkdown(c)}</td>`).join('')}</tr>`)
+          .join('')}</tbody></table>`
+      );
+      continue;
+    }
+
+    // Horizontal rule
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      closeLists();
+      html.push('<hr />');
+      continue;
+    }
+
+    // Headings
+    const headingMatch = trimmed.match(/^(#{1,4})\s+(.+)$/);
+    if (headingMatch) {
+      closeLists();
+      const level = headingMatch[1].length;
+      html.push(`<h${level}>${renderInlineMarkdown(headingMatch[2])}</h${level}>`);
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith('> ')) {
+      closeLists();
+      html.push(`<blockquote>${renderInlineMarkdown(trimmed.slice(2))}</blockquote>`);
+      continue;
+    }
+
+    // Unordered list
+    const ulMatch = trimmed.match(/^[-*+]\s+(.+)$/);
+    if (ulMatch) {
+      if (inOl) {
+        html.push('</ol>');
+        inOl = false;
+      }
+      if (!inUl) {
+        html.push('<ul>');
+        inUl = true;
+      }
+      html.push(`<li>${renderInlineMarkdown(ulMatch[1])}</li>`);
+      continue;
+    }
+
+    // Ordered list
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      if (inUl) {
+        html.push('</ul>');
+        inUl = false;
+      }
+      if (!inOl) {
+        html.push('<ol>');
+        inOl = true;
+      }
+      html.push(`<li>${renderInlineMarkdown(olMatch[1])}</li>`);
+      continue;
+    }
+
+    closeLists();
+    html.push(`<p>${renderInlineMarkdown(trimmed)}</p>`);
+  }
+
+  if (inCode) {
+    html.push(`<pre><code>${escapeHtmlMd(codeLines.join('\n'))}</code></pre>`);
+  }
+  closeLists();
+  return html.join('\n');
+}
+
+export async function markdownToPdf(
+  markdownInput: string,
+  filename = 'document.pdf',
+  onProgress?: (pct: number) => void
+): Promise<ProcessedOutput> {
+  onProgress?.(25);
+  const bodyHtml = markdownToHtml(markdownInput);
+  onProgress?.(55);
+  const styledHtml = `
+    <style>
+      h1 { font-size: 26px; font-weight: 700; margin: 0 0 14px; border-bottom: 1px solid #e4e4e7; padding-bottom: 6px; }
+      h2 { font-size: 20px; font-weight: 600; margin: 20px 0 10px; }
+      h3 { font-size: 16px; font-weight: 600; margin: 16px 0 6px; }
+      h4 { font-size: 14px; font-weight: 600; margin: 12px 0 4px; }
+      p { margin: 0 0 10px; }
+      ul, ol { margin: 0 0 12px 24px; }
+      li { margin-bottom: 4px; }
+      blockquote { margin: 12px 0; padding: 8px 14px; border-left: 3px solid #d4d4d8; color: #52525b; background: #fafafa; }
+      code { font-family: 'JetBrains Mono', monospace; font-size: 12px; background: #f4f4f5; padding: 2px 5px; border-radius: 4px; }
+      pre { background: #18181b; color: #f4f4f5; padding: 12px 14px; border-radius: 8px; overflow-x: auto; margin: 12px 0; }
+      pre code { background: transparent; color: inherit; padding: 0; }
+      hr { border: none; border-top: 1px solid #e4e4e7; margin: 16px 0; }
+      table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 13px; }
+      th, td { border: 1px solid #d4d4d8; padding: 6px 8px; text-align: left; }
+      th { background: #f4f4f5; font-weight: 600; }
+    </style>
+    ${bodyHtml}
+  `;
+  const res = await renderHtmlContainerToPdf(styledHtml, filename);
+  onProgress?.(100);
+  return res;
+}

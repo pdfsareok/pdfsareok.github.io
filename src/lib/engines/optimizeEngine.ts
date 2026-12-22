@@ -3,12 +3,39 @@ import { createWorker } from 'tesseract.js';
 import { ProcessedOutput } from '../../types/tools';
 import { formatBytes, loadPdfJsDocument, renderPageToCanvas, stripExtension } from '../pdfjs';
 
-export type CompressionLevel = 'low' | 'recommended' | 'extreme';
+export type CompressionLevel = 'low' | 'recommended' | 'extreme' | 'target-size';
+
+async function rasterCompressWithParams(
+  pdfJsDoc: Awaited<ReturnType<typeof loadPdfJsDocument>>,
+  scale: number,
+  quality: number,
+  onProgress?: (pct: number) => void
+): Promise<Uint8Array<ArrayBuffer>> {
+  const outDoc = await PDFDocument.create();
+  for (let i = 1; i <= pdfJsDoc.numPages; i++) {
+    const page = await pdfJsDoc.getPage(i);
+    const baseVp = page.getViewport({ scale: 1 });
+    const canvas = await renderPageToCanvas(pdfJsDoc, i, scale);
+    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
+    const jpegBytes = await fetch(jpegUrl).then((r) => r.arrayBuffer());
+    const img = await outDoc.embedJpg(jpegBytes);
+    const outPage = outDoc.addPage([baseVp.width, baseVp.height]);
+    outPage.drawImage(img, {
+      x: 0,
+      y: 0,
+      width: baseVp.width,
+      height: baseVp.height
+    });
+    onProgress?.(Math.round((i / pdfJsDoc.numPages) * 90));
+  }
+  return new Uint8Array(await outDoc.save({ useObjectStreams: true }));
+}
 
 export async function compressPdf(
   file: File,
   level: CompressionLevel,
-  onProgress?: (pct: number) => void
+  onProgress?: (pct: number) => void,
+  targetSizeMb = 2
 ): Promise<ProcessedOutput> {
   const bytes = await file.arrayBuffer();
   const baseName = stripExtension(file.name);
@@ -28,30 +55,83 @@ export async function compressPdf(
     };
   }
 
+  if (level === 'target-size') {
+    const targetBytes = Math.max(0.05, targetSizeMb) * 1024 * 1024;
+    // Try lossless first if it already meets the target
+    try {
+      const doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const losslessBytes = await doc.save({ useObjectStreams: true, addDefaultPage: false });
+      if (losslessBytes.byteLength <= targetBytes) {
+        onProgress?.(100);
+        return {
+          blob: new Blob([losslessBytes], { type: 'application/pdf' }),
+          filename: `${baseName}_compressed.pdf`,
+          originalSize: file.size,
+          summary: `Met ${targetSizeMb} MB target losslessly (${formatBytes(file.size)} -> ${formatBytes(losslessBytes.byteLength)}).`
+        };
+      }
+    } catch {
+      // fall through to raster search
+    }
+
+    const pdfJsDoc = await loadPdfJsDocument(bytes);
+    // Ordered ladder from highest quality to smallest footprint for binary search
+    const profiles: { scale: number; quality: number }[] = [
+      { scale: 1.8, quality: 0.85 },
+      { scale: 1.6, quality: 0.78 },
+      { scale: 1.45, quality: 0.72 },
+      { scale: 1.35, quality: 0.65 },
+      { scale: 1.2, quality: 0.58 },
+      { scale: 1.1, quality: 0.5 },
+      { scale: 1.0, quality: 0.44 },
+      { scale: 0.9, quality: 0.38 },
+      { scale: 0.8, quality: 0.32 },
+      { scale: 0.7, quality: 0.25 },
+      { scale: 0.6, quality: 0.2 }
+    ];
+
+    let lo = 0;
+    let hi = profiles.length - 1;
+    let bestBytes: Uint8Array | null = null;
+    let smallestBytes: Uint8Array | null = null;
+    let step = 0;
+
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      step++;
+      const prof = profiles[mid];
+      const candidate = await rasterCompressWithParams(pdfJsDoc, prof.scale, prof.quality, (p) => {
+        onProgress?.(Math.min(95, Math.round(((step - 1) * 20) + p * 0.2)));
+      });
+      if (!smallestBytes || candidate.byteLength < smallestBytes.byteLength) {
+        smallestBytes = candidate;
+      }
+      if (candidate.byteLength <= targetBytes) {
+        bestBytes = candidate;
+        hi = mid - 1; // try higher quality
+      } else {
+        lo = mid + 1; // need stronger compression
+      }
+    }
+
+    const finalBytes = new Uint8Array(bestBytes || smallestBytes!);
+    onProgress?.(100);
+    const met = finalBytes.byteLength <= targetBytes;
+    return {
+      blob: new Blob([finalBytes], { type: 'application/pdf' }),
+      filename: `${baseName}_compressed.pdf`,
+      originalSize: file.size,
+      summary: met
+        ? `Compressed under ${targetSizeMb} MB target (${formatBytes(file.size)} -> ${formatBytes(finalBytes.byteLength)}).`
+        : `Reached minimum size ${formatBytes(finalBytes.byteLength)} (target was ${targetSizeMb} MB).`
+    };
+  }
+
   // Recommended or Extreme: rasterize & re-compress pages cleanly
   const scale = level === 'recommended' ? 1.35 : 0.95;
   const quality = level === 'recommended' ? 0.68 : 0.45;
   const pdfJsDoc = await loadPdfJsDocument(bytes);
-  const outDoc = await PDFDocument.create();
-
-  for (let i = 1; i <= pdfJsDoc.numPages; i++) {
-    const page = await pdfJsDoc.getPage(i);
-    const baseVp = page.getViewport({ scale: 1 });
-    const canvas = await renderPageToCanvas(pdfJsDoc, i, scale);
-    const jpegUrl = canvas.toDataURL('image/jpeg', quality);
-    const jpegBytes = await fetch(jpegUrl).then((r) => r.arrayBuffer());
-    const img = await outDoc.embedJpg(jpegBytes);
-    const outPage = outDoc.addPage([baseVp.width, baseVp.height]);
-    outPage.drawImage(img, {
-      x: 0,
-      y: 0,
-      width: baseVp.width,
-      height: baseVp.height
-    });
-    onProgress?.(Math.round((i / pdfJsDoc.numPages) * 90));
-  }
-
-  const outBytes = await outDoc.save({ useObjectStreams: true });
+  const outBytes = await rasterCompressWithParams(pdfJsDoc, scale, quality, onProgress);
   onProgress?.(100);
   const savedPct = Math.round((1 - outBytes.byteLength / file.size) * 100);
   const deltaText = savedPct >= 0 ? `${savedPct}% smaller` : `${Math.abs(savedPct)}% larger (original was already compact)`;

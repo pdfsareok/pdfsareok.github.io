@@ -12,9 +12,12 @@ export type ToolCategory =
 export type ToolId =
   | 'merge'
   | 'split'
+  | 'split-by-size'
   | 'remove-pages'
+  | 'remove-blank-pages'
   | 'extract-pages'
   | 'organize'
+  | 'reverse-interleave'
   | 'scan-to-pdf'
   | 'compress'
   | 'repair'
@@ -24,19 +27,29 @@ export type ToolId =
   | 'powerpoint-to-pdf'
   | 'excel-to-pdf'
   | 'html-to-pdf'
+  | 'markdown-to-pdf'
   | 'pdf-to-jpg'
+  | 'extract-images'
   | 'pdf-to-word'
   | 'pdf-to-powerpoint'
   | 'pdf-to-excel'
+  | 'pdf-to-text'
   | 'pdf-to-pdfa'
   | 'rotate'
   | 'page-numbers'
+  | 'header-footer'
   | 'watermark'
   | 'crop'
+  | 'resize-pages'
+  | 'nup'
+  | 'booklet'
+  | 'grayscale'
+  | 'flatten'
   | 'edit-pdf'
   | 'pdf-forms'
   | 'unlock'
   | 'protect'
+  | 'metadata'
   | 'sign'
   | 'redact'
   | 'compare'
@@ -52,6 +65,7 @@ export interface ToolDefinition {
   category: Exclude<ToolCategory, 'all'>;
   accept: string;
   multiple?: boolean;
+  batchable?: boolean;
   icon: string;
   badge?: string;
 }
@@ -93,12 +107,28 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'Scissors'
   },
   {
+    id: 'split-by-size',
+    name: 'Split by File Size',
+    description: 'Split large PDFs into parts under a target MB limit.',
+    category: 'organize',
+    accept: '.pdf,application/pdf',
+    icon: 'HardDrive'
+  },
+  {
     id: 'remove-pages',
     name: 'Remove Pages',
     description: 'Select and delete unwanted pages from your PDF.',
     category: 'organize',
     accept: '.pdf,application/pdf',
     icon: 'Trash2'
+  },
+  {
+    id: 'remove-blank-pages',
+    name: 'Remove Blank Pages',
+    description: 'Auto-detect and delete empty or near-blank scanned pages.',
+    category: 'organize',
+    accept: '.pdf,application/pdf',
+    icon: 'FileMinus2'
   },
   {
     id: 'extract-pages',
@@ -117,6 +147,15 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'LayoutGrid'
   },
   {
+    id: 'reverse-interleave',
+    name: 'Reverse & Interleave',
+    description: 'Reverse page order or alternate pages from two simplex scans.',
+    category: 'organize',
+    accept: '.pdf,application/pdf',
+    multiple: true,
+    icon: 'ArrowUpDown'
+  },
+  {
     id: 'scan-to-pdf',
     name: 'Scan to PDF',
     description: 'Capture document scans via camera or photos with clean contrast.',
@@ -130,9 +169,10 @@ export const TOOLS: ToolDefinition[] = [
   {
     id: 'compress',
     name: 'Compress PDF',
-    description: 'Reduce file size while keeping readable quality.',
+    description: 'Reduce file size by preset or target MB while keeping readable quality.',
     category: 'optimize',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Minimize2'
   },
   {
@@ -141,6 +181,7 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Rebuild damaged PDF structure and recover readable pages.',
     category: 'optimize',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Wrench'
   },
   {
@@ -194,6 +235,14 @@ export const TOOLS: ToolDefinition[] = [
     accept: '.html,.htm,text/html',
     icon: 'Code2'
   },
+  {
+    id: 'markdown-to-pdf',
+    name: 'Markdown to PDF',
+    description: 'Convert Markdown text or .md files into cleanly styled PDFs.',
+    category: 'convert-to',
+    accept: '.md,.markdown,text/markdown,text/plain',
+    icon: 'FileText'
+  },
 
   // Convert from PDF
   {
@@ -203,6 +252,14 @@ export const TOOLS: ToolDefinition[] = [
     category: 'convert-from',
     accept: '.pdf,application/pdf',
     icon: 'Images'
+  },
+  {
+    id: 'extract-images',
+    name: 'Extract Images',
+    description: 'Pull embedded raster images out of a PDF into a ZIP archive.',
+    category: 'convert-from',
+    accept: '.pdf,application/pdf',
+    icon: 'ImageDown'
   },
   {
     id: 'pdf-to-word',
@@ -229,11 +286,21 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'FileSpreadsheet'
   },
   {
+    id: 'pdf-to-text',
+    name: 'PDF to Text / JSON',
+    description: 'Extract raw plain text (.txt) or structured page data (.json).',
+    category: 'convert-from',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'AlignLeft'
+  },
+  {
     id: 'pdf-to-pdfa',
     name: 'PDF to PDF/A',
     description: 'Convert to archival PDF/A-1b format with XMP metadata.',
     category: 'convert-from',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Archive'
   },
 
@@ -244,6 +311,7 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Rotate individual pages or the entire document.',
     category: 'edit',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'RotateCw'
   },
   {
@@ -252,7 +320,17 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Stamp customizable page numbers in any margin position.',
     category: 'edit',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Hash'
+  },
+  {
+    id: 'header-footer',
+    name: 'Header & Footer',
+    description: 'Add left, center, and right headers/footers with dynamic tokens.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'PanelTop'
   },
   {
     id: 'watermark',
@@ -260,6 +338,7 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Overlay text or image watermarks with custom opacity and angle.',
     category: 'edit',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Stamp'
   },
   {
@@ -269,6 +348,50 @@ export const TOOLS: ToolDefinition[] = [
     category: 'edit',
     accept: '.pdf,application/pdf',
     icon: 'Crop'
+  },
+  {
+    id: 'resize-pages',
+    name: 'Resize Pages',
+    description: 'Standardize mixed page sizes to uniform A4, Letter, or custom dimensions.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Maximize2'
+  },
+  {
+    id: 'nup',
+    name: 'N-Up Layout',
+    description: 'Combine 2, 4, 6, or 9 pages onto each sheet for compact printing.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Grid2x2'
+  },
+  {
+    id: 'booklet',
+    name: 'Booklet Maker',
+    description: 'Impose pages in duplex saddle-stitch order ready to print and fold.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    icon: 'BookOpen'
+  },
+  {
+    id: 'grayscale',
+    name: 'Grayscale & Invert',
+    description: 'Convert PDFs to print-friendly grayscale, high-contrast B&W, or dark mode.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Contrast'
+  },
+  {
+    id: 'flatten',
+    name: 'Flatten PDF',
+    description: 'Lock interactive form fields, annotations, and layers permanently.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Layers2'
   },
   {
     id: 'edit-pdf',
@@ -294,6 +417,7 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Remove password protection from an authorized PDF.',
     category: 'security',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Unlock'
   },
   {
@@ -302,7 +426,17 @@ export const TOOLS: ToolDefinition[] = [
     description: 'Encrypt your PDF with a strong password.',
     category: 'security',
     accept: '.pdf,application/pdf',
+    batchable: true,
     icon: 'Lock'
+  },
+  {
+    id: 'metadata',
+    name: 'Edit / Strip Metadata',
+    description: 'View, edit, or sanitize hidden author, title, and XMP metadata.',
+    category: 'security',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'FileBadge'
   },
   {
     id: 'sign',
