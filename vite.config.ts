@@ -60,13 +60,17 @@ function pdfsareokSeoPlugin(): Plugin {
           `<meta property="og:title" content="${escapeAttr(title)}" />`,
           `<meta property="og:description" content="${escapeAttr(desc)}" />`,
           `<meta property="og:url" content="${escapeAttr(toolUrl)}" />`,
+          `<meta property="og:image" content="${SITE_URL}/icon-512.png" />`,
           `<meta name="twitter:card" content="summary" />`,
           `<meta name="twitter:title" content="${escapeAttr(title)}" />`,
-          `<meta name="twitter:description" content="${escapeAttr(desc)}" />`
+          `<meta name="twitter:description" content="${escapeAttr(desc)}" />`,
+          `<meta name="twitter:image" content="${SITE_URL}/icon-512.png" />`
         ].join('\n    ');
 
         const routeHtml = baseHtml
+          .replace(/<link rel="canonical" href="[^"]*"\s*\/>\s*/g, '')
           .replace(/<meta property="og:[^"]+" content="[^"]*"\s*\/>\s*/g, '')
+          .replace(/<meta name="twitter:[^"]+" content="[^"]*"\s*\/>\s*/g, '')
           .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeAttr(title)}</title>`)
           .replace(
             /<meta name="description" content="[^"]*"\s*\/>/,
