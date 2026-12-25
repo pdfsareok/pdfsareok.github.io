@@ -273,9 +273,9 @@ function parseBinaryDocToHtml(bytes: Uint8Array): string {
 }
 
 /**
- * Lightweight RTF-to-HTML parser for RTF documents saved with a .doc extension.
+ * Lightweight RTF-to-HTML parser for RTF documents saved with a .doc or .rtf extension.
  */
-function parseRtfToHtml(rtf: string): string {
+export function parseRtfToHtml(rtf: string): string {
   const skipDestinations = new Set([
     'fonttbl',
     'colortbl',

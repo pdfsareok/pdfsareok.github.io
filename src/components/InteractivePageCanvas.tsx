@@ -3,8 +3,9 @@ import { ChevronLeft, ChevronRight, Undo2, Trash2 } from 'lucide-react';
 import { loadPdfJsDocument, renderPageToCanvas } from '../lib/pdfjs';
 import type { CanvasAnnotation } from '../lib/engines/editEngine';
 import type { RedactionBox, SignaturePlacement } from '../lib/engines/securityEngine';
+import type { StampOverlayItem, WhiteoutBox } from '../lib/engines/proUtilitiesEngine';
 
-export type InteractiveMode = 'edit' | 'sign' | 'redact' | 'crop';
+export type InteractiveMode = 'edit' | 'sign' | 'redact' | 'crop' | 'whiteout' | 'stamp';
 
 interface InteractivePageCanvasProps {
   file: File;
@@ -24,6 +25,20 @@ interface InteractivePageCanvasProps {
   // Redact mode
   redactions?: RedactionBox[];
   onRedactionsChange?: (items: RedactionBox[]) => void;
+  // Whiteout mode
+  whiteoutFillColor?: string;
+  whiteoutReplacementText?: string;
+  whiteoutTextColor?: string;
+  whiteoutFontSize?: number;
+  whiteouts?: WhiteoutBox[];
+  onWhiteoutsChange?: (items: WhiteoutBox[]) => void;
+  // Stamp / QR mode
+  stampDataUrl?: string | null;
+  stampSizePct?: number;
+  stampRotation?: number;
+  stampAspect?: number;
+  stamps?: StampOverlayItem[];
+  onStampsChange?: (items: StampOverlayItem[]) => void;
   // Crop mode
   cropMargins?: { top: number; right: number; bottom: number; left: number };
   // Shared page tracking
@@ -46,6 +61,18 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
   onSignaturesChange,
   redactions = [],
   onRedactionsChange,
+  whiteoutFillColor = '#ffffff',
+  whiteoutReplacementText = '',
+  whiteoutTextColor = '#18181b',
+  whiteoutFontSize = 12,
+  whiteouts = [],
+  onWhiteoutsChange,
+  stampDataUrl,
+  stampSizePct = 18,
+  stampRotation = 0,
+  stampAspect = 1,
+  stamps = [],
+  onStampsChange,
   cropMargins,
   currentPage,
   onPageChange
@@ -107,6 +134,26 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
           w: 0.24,
           h: 0.09,
           imageDataUrl: signatureDataUrl
+        }
+      ]);
+      return;
+    }
+
+    if (mode === 'stamp') {
+      if (!stampDataUrl || !onStampsChange) return;
+      const wNorm = Math.min(0.6, Math.max(0.06, stampSizePct / 100));
+      const hNorm = Math.min(0.45, Math.max(0.04, wNorm / Math.max(0.4, stampAspect)));
+      onStampsChange([
+        ...stamps,
+        {
+          id: crypto.randomUUID(),
+          pageIndex: pageIdx,
+          x: Math.max(0, Math.min(1 - wNorm, pt.x - wNorm / 2)),
+          y: Math.max(0, Math.min(1 - hNorm, pt.y - hNorm / 2)),
+          w: wNorm,
+          h: hNorm,
+          imageDataUrl: stampDataUrl,
+          rotation: stampRotation
         }
       ]);
       return;
@@ -198,6 +245,22 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
             ...redactions,
             { id: crypto.randomUUID(), pageIndex: pageIdx, x, y, w, h }
           ]);
+        } else if (mode === 'whiteout' && onWhiteoutsChange) {
+          onWhiteoutsChange([
+            ...whiteouts,
+            {
+              id: crypto.randomUUID(),
+              pageIndex: pageIdx,
+              x,
+              y,
+              w,
+              h,
+              fillColor: whiteoutFillColor,
+              replacementText: whiteoutReplacementText.trim() || undefined,
+              textColor: whiteoutTextColor,
+              fontSize: whiteoutFontSize
+            }
+          ]);
         } else if (mode === 'edit' && onAnnotationsChange && (editTool === 'rect' || editTool === 'highlight')) {
           onAnnotationsChange([
             ...annotations,
@@ -224,6 +287,10 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
       onAnnotationsChange(annotations.slice(0, -1));
     } else if (mode === 'redact' && onRedactionsChange && redactions.length > 0) {
       onRedactionsChange(redactions.slice(0, -1));
+    } else if (mode === 'whiteout' && onWhiteoutsChange && whiteouts.length > 0) {
+      onWhiteoutsChange(whiteouts.slice(0, -1));
+    } else if (mode === 'stamp' && onStampsChange && stamps.length > 0) {
+      onStampsChange(stamps.slice(0, -1));
     } else if (mode === 'sign' && onSignaturesChange && signatures.length > 0) {
       onSignaturesChange(signatures.slice(0, -1));
     }
@@ -232,11 +299,15 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
   const handleClear = () => {
     if (mode === 'edit' && onAnnotationsChange) onAnnotationsChange([]);
     else if (mode === 'redact' && onRedactionsChange) onRedactionsChange([]);
+    else if (mode === 'whiteout' && onWhiteoutsChange) onWhiteoutsChange([]);
+    else if (mode === 'stamp' && onStampsChange) onStampsChange([]);
     else if (mode === 'sign' && onSignaturesChange) onSignaturesChange([]);
   };
 
   const pageAnns = annotations.filter((a) => a.pageIndex === pageIdx);
   const pageRedacts = redactions.filter((r) => r.pageIndex === pageIdx);
+  const pageWhiteouts = whiteouts.filter((w) => w.pageIndex === pageIdx);
+  const pageStamps = stamps.filter((s) => s.pageIndex === pageIdx);
   const pageSigs = signatures.filter((s) => s.pageIndex === pageIdx);
 
   return (
@@ -270,11 +341,15 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
             <span className="text-zinc-500">
               {mode === 'sign'
                 ? 'Click on page to place signature'
-                : mode === 'redact'
-                  ? 'Click and drag to redact'
-                  : editTool === 'text'
-                    ? 'Click on page to place text'
-                    : 'Click and drag on page'}
+                : mode === 'stamp'
+                  ? 'Click on page to place QR code or stamp'
+                  : mode === 'redact'
+                    ? 'Click and drag to redact'
+                    : mode === 'whiteout'
+                      ? 'Click and drag to whiteout & cover'
+                      : editTool === 'text'
+                        ? 'Click on page to place text'
+                        : 'Click and drag on page'}
             </span>
             <button
               type="button"
@@ -427,6 +502,42 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
               />
             ))}
 
+            {/* Whiteout cover boxes */}
+            {pageWhiteouts.map((box) => (
+              <div
+                key={box.id}
+                className="pointer-events-none absolute flex items-center overflow-hidden border border-dashed border-zinc-400/70 px-1"
+                style={{
+                  left: `${box.x * 100}%`,
+                  top: `${box.y * 100}%`,
+                  width: `${box.w * 100}%`,
+                  height: `${box.h * 100}%`,
+                  backgroundColor: box.fillColor || '#ffffff',
+                  color: box.textColor || '#18181b',
+                  fontSize: `${Math.max(9, (box.fontSize || 12) * 0.85)}px`
+                }}
+              >
+                {box.replacementText || ''}
+              </div>
+            ))}
+
+            {/* QR / Rubber Stamp overlays */}
+            {pageStamps.map((st) => (
+              <img
+                key={st.id}
+                src={st.imageDataUrl}
+                alt="Stamp"
+                className="pointer-events-none absolute object-contain"
+                style={{
+                  left: `${st.x * 100}%`,
+                  top: `${st.y * 100}%`,
+                  width: `${st.w * 100}%`,
+                  height: `${st.h * 100}%`,
+                  transform: st.rotation ? `rotate(${-st.rotation}deg)` : undefined
+                }}
+              />
+            ))}
+
             {/* Signature overlays */}
             {pageSigs.map((sig, idx) => (
               <img
@@ -452,8 +563,18 @@ export const InteractivePageCanvas: React.FC<InteractivePageCanvasProps> = ({
                   top: `${Math.min(dragStart.y, dragCurrent.y) * 100}%`,
                   width: `${Math.abs(dragCurrent.x - dragStart.x) * 100}%`,
                   height: `${Math.abs(dragCurrent.y - dragStart.y) * 100}%`,
-                  borderColor: mode === 'redact' ? '#000000' : editColor,
-                  backgroundColor: mode === 'redact' ? 'rgba(0,0,0,0.65)' : 'rgba(225,29,72,0.12)'
+                  borderColor:
+                    mode === 'redact'
+                      ? '#000000'
+                      : mode === 'whiteout'
+                        ? '#71717a'
+                        : editColor,
+                  backgroundColor:
+                    mode === 'redact'
+                      ? 'rgba(0,0,0,0.65)'
+                      : mode === 'whiteout'
+                        ? 'rgba(255,255,255,0.85)'
+                        : 'rgba(225,29,72,0.12)'
                 }}
               />
             )}

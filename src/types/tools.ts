@@ -12,50 +12,69 @@ export type ToolCategory =
 export type ToolId =
   | 'merge'
   | 'split'
+  | 'split-in-half'
   | 'split-by-size'
   | 'remove-pages'
   | 'remove-blank-pages'
+  | 'add-blank-pages'
   | 'extract-pages'
   | 'organize'
   | 'reverse-interleave'
+  | 'bookmarks'
   | 'scan-to-pdf'
   | 'compress'
   | 'repair'
+  | 'deskew-pdf'
   | 'ocr'
   | 'jpg-to-pdf'
+  | 'heic-to-pdf'
   | 'word-to-pdf'
   | 'powerpoint-to-pdf'
   | 'excel-to-pdf'
   | 'html-to-pdf'
   | 'markdown-to-pdf'
+  | 'txt-rtf-to-pdf'
+  | 'epub-to-pdf'
   | 'pdf-to-jpg'
   | 'extract-images'
   | 'pdf-to-word'
   | 'pdf-to-powerpoint'
   | 'pdf-to-excel'
+  | 'pdf-to-csv'
+  | 'pdf-to-html'
+  | 'pdf-to-epub'
   | 'pdf-to-text'
   | 'pdf-to-pdfa'
   | 'rotate'
   | 'page-numbers'
   | 'header-footer'
+  | 'bates-numbering'
   | 'watermark'
+  | 'remove-watermark'
   | 'crop'
   | 'resize-pages'
   | 'nup'
   | 'booklet'
   | 'grayscale'
+  | 'page-background'
   | 'flatten'
+  | 'whiteout-pdf'
+  | 'qr-stamp'
   | 'edit-pdf'
   | 'pdf-forms'
   | 'unlock'
   | 'protect'
   | 'metadata'
+  | 'links-attachments'
   | 'sign'
   | 'redact'
   | 'compare'
+  | 'chat-with-pdf'
   | 'ai-summarizer'
   | 'translate-pdf'
+  | 'pdf-to-audio'
   | 'pdf-to-markdown'
+  | 'word-page-counter'
   | 'workflows';
 
 export interface ToolDefinition {
@@ -107,6 +126,15 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'Scissors'
   },
   {
+    id: 'split-in-half',
+    name: 'Split PDF in Half',
+    description: 'Slice double-page spreads or book scans vertically or horizontally into single pages.',
+    category: 'organize',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Columns2'
+  },
+  {
     id: 'split-by-size',
     name: 'Split by File Size',
     description: 'Split large PDFs into parts under a target MB limit.',
@@ -129,6 +157,15 @@ export const TOOLS: ToolDefinition[] = [
     category: 'organize',
     accept: '.pdf,application/pdf',
     icon: 'FileMinus2'
+  },
+  {
+    id: 'add-blank-pages',
+    name: 'Add Blank Pages',
+    description: 'Insert blank pages at any position or pad odd-page PDFs for duplex printing.',
+    category: 'organize',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'FilePlus2'
   },
   {
     id: 'extract-pages',
@@ -154,6 +191,14 @@ export const TOOLS: ToolDefinition[] = [
     accept: '.pdf,application/pdf',
     multiple: true,
     icon: 'ArrowUpDown'
+  },
+  {
+    id: 'bookmarks',
+    name: 'Bookmarks & Split by TOC',
+    description: 'Edit or auto-generate clickable PDF bookmarks, or split chapters by TOC.',
+    category: 'organize',
+    accept: '.pdf,application/pdf',
+    icon: 'Bookmark'
   },
   {
     id: 'scan-to-pdf',
@@ -185,6 +230,15 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'Wrench'
   },
   {
+    id: 'deskew-pdf',
+    name: 'Deskew / Straighten PDF',
+    description: 'Automatically detect and straighten crooked or tilted scanned pages.',
+    category: 'optimize',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Compass'
+  },
+  {
     id: 'ocr',
     name: 'OCR PDF',
     description: 'Recognize text in scanned PDFs and create searchable output.',
@@ -197,11 +251,20 @@ export const TOOLS: ToolDefinition[] = [
   {
     id: 'jpg-to-pdf',
     name: 'JPG to PDF',
-    description: 'Convert JPG, PNG, or WebP images into a clean PDF.',
+    description: 'Convert JPG, PNG, WebP, HEIC, TIFF, or SVG images into a clean PDF.',
     category: 'convert-to',
-    accept: 'image/*',
+    accept: 'image/*,.heic,.heif,.tif,.tiff,.svg',
     multiple: true,
     icon: 'Image'
+  },
+  {
+    id: 'heic-to-pdf',
+    name: 'HEIC / TIFF / SVG to PDF',
+    description: 'Convert iPhone HEIC photos, multi-page TIFF scans, and SVG graphics to PDF.',
+    category: 'convert-to',
+    accept: '.heic,.heif,.tif,.tiff,.svg,.webp,.png,.jpg,.jpeg,image/*',
+    multiple: true,
+    icon: 'Smartphone'
   },
   {
     id: 'word-to-pdf',
@@ -242,6 +305,22 @@ export const TOOLS: ToolDefinition[] = [
     category: 'convert-to',
     accept: '.md,.markdown,text/markdown,text/plain',
     icon: 'FileText'
+  },
+  {
+    id: 'txt-rtf-to-pdf',
+    name: 'TXT / RTF to PDF',
+    description: 'Turn plain text (.txt) or Rich Text (.rtf) documents into formatted PDFs.',
+    category: 'convert-to',
+    accept: '.txt,.rtf,text/plain,application/rtf',
+    icon: 'Type'
+  },
+  {
+    id: 'epub-to-pdf',
+    name: 'EPUB to PDF',
+    description: 'Convert .epub e-books with chapters and images into paginated PDFs.',
+    category: 'convert-to',
+    accept: '.epub,application/epub+zip',
+    icon: 'BookMarked'
   },
 
   // Convert from PDF
@@ -284,6 +363,32 @@ export const TOOLS: ToolDefinition[] = [
     category: 'convert-from',
     accept: '.pdf,application/pdf',
     icon: 'FileSpreadsheet'
+  },
+  {
+    id: 'pdf-to-csv',
+    name: 'PDF to CSV',
+    description: 'Extract tables, invoices, and statements into clean .csv files.',
+    category: 'convert-from',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Sheet'
+  },
+  {
+    id: 'pdf-to-html',
+    name: 'PDF to HTML',
+    description: 'Convert PDFs into standalone semantic or visual .html web pages.',
+    category: 'convert-from',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Globe'
+  },
+  {
+    id: 'pdf-to-epub',
+    name: 'PDF to EPUB',
+    description: 'Package PDF pages and headings into an EPUB 3 e-book for e-readers.',
+    category: 'convert-from',
+    accept: '.pdf,application/pdf',
+    icon: 'BookText'
   },
   {
     id: 'pdf-to-text',
@@ -333,6 +438,15 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'PanelTop'
   },
   {
+    id: 'bates-numbering',
+    name: 'Bates Numbering',
+    description: 'Apply continuous legal Bates stamps across one or multiple PDFs.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    multiple: true,
+    icon: 'ListOrdered'
+  },
+  {
     id: 'watermark',
     name: 'Add Watermark',
     description: 'Overlay text or image watermarks with custom opacity and angle.',
@@ -340,6 +454,15 @@ export const TOOLS: ToolDefinition[] = [
     accept: '.pdf,application/pdf',
     batchable: true,
     icon: 'Stamp'
+  },
+  {
+    id: 'remove-watermark',
+    name: 'Remove Watermark',
+    description: 'Strip watermark annotations, layers, and faint background watermarks.',
+    category: 'security',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'DropletOff'
   },
   {
     id: 'crop',
@@ -385,6 +508,15 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'Contrast'
   },
   {
+    id: 'page-background',
+    name: 'Page Background Color',
+    description: 'Tint PDF backgrounds (cream, sepia, mint, or dark slate) for easier reading.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    batchable: true,
+    icon: 'Palette'
+  },
+  {
     id: 'flatten',
     name: 'Flatten PDF',
     description: 'Lock interactive form fields, annotations, and layers permanently.',
@@ -392,6 +524,22 @@ export const TOOLS: ToolDefinition[] = [
     accept: '.pdf,application/pdf',
     batchable: true,
     icon: 'Layers2'
+  },
+  {
+    id: 'whiteout-pdf',
+    name: 'Whiteout PDF',
+    description: 'Cover typos, prices, or old text cleanly with whiteout boxes and replacement text.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    icon: 'Eraser'
+  },
+  {
+    id: 'qr-stamp',
+    name: 'QR Code & Stamps',
+    description: 'Stamp scannable QR codes or APPROVED / PAID / DRAFT rubber stamps onto pages.',
+    category: 'edit',
+    accept: '.pdf,application/pdf',
+    icon: 'QrCode'
   },
   {
     id: 'edit-pdf',
@@ -439,6 +587,14 @@ export const TOOLS: ToolDefinition[] = [
     icon: 'FileBadge'
   },
   {
+    id: 'links-attachments',
+    name: 'Links & Attachments',
+    description: 'Extract clickable URLs or embedded files, or strip hyperlinks cleanly.',
+    category: 'security',
+    accept: '.pdf,application/pdf',
+    icon: 'Link2'
+  },
+  {
     id: 'sign',
     name: 'Sign PDF',
     description: 'Draw, type, or upload a signature and place it on any page.',
@@ -466,6 +622,15 @@ export const TOOLS: ToolDefinition[] = [
 
   // PDF Intelligence
   {
+    id: 'chat-with-pdf',
+    name: 'Chat with PDF',
+    description: 'Ask questions and get cited answers offline or with your own AI API key.',
+    category: 'intelligence',
+    accept: '.pdf,application/pdf',
+    icon: 'MessageSquareText',
+    badge: 'AI'
+  },
+  {
     id: 'ai-summarizer',
     name: 'AI Summarizer',
     description: 'Generate structured summaries offline or with your own API key.',
@@ -484,12 +649,29 @@ export const TOOLS: ToolDefinition[] = [
     badge: 'AI'
   },
   {
+    id: 'pdf-to-audio',
+    name: 'PDF to Audio (Read Aloud)',
+    description: 'Listen to any PDF aloud offline with speed, voice, and page controls.',
+    category: 'intelligence',
+    accept: '.pdf,application/pdf',
+    icon: 'Volume2'
+  },
+  {
     id: 'pdf-to-markdown',
     name: 'PDF to Markdown',
     description: 'Convert PDF structure, headings, and lists into clean Markdown.',
     category: 'intelligence',
     accept: '.pdf,application/pdf',
     icon: 'FileCode'
+  },
+  {
+    id: 'word-page-counter',
+    name: 'PDF Word & Page Counter',
+    description: 'Count pages, words, characters, and reading time across multiple PDFs.',
+    category: 'intelligence',
+    accept: '.pdf,application/pdf',
+    multiple: true,
+    icon: 'Calculator'
   },
 
   // Workflows

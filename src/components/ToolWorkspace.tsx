@@ -22,6 +22,8 @@ import { InteractivePageCanvas } from './InteractivePageCanvas';
 import { SignaturePad } from './SignaturePad';
 import { WorkflowBuilder } from './WorkflowBuilder';
 import { PdfInspectorDrawer } from './PdfInspectorDrawer';
+import { ChatWithPdfView } from './ChatWithPdfView';
+import { AudioReaderView } from './AudioReaderView';
 import { downloadBlob, formatBytes, renderPdfThumbnails } from '../lib/pdfjs';
 
 import {
@@ -37,13 +39,20 @@ import { compressPdf, ocrPdf, repairPdf, type CompressionLevel } from '../lib/en
 import {
   excelToPdf,
   htmlToPdf,
-  imagesToPdf,
   markdownToPdf,
   powerpointToPdf,
   wordToPdf,
   type OrientationOption,
   type PageSizeOption
 } from '../lib/engines/convertToPdfEngine';
+import {
+  epubToPdf,
+  pdfToCsv,
+  pdfToEpub,
+  pdfToHtml,
+  richImagesToPdf,
+  txtOrRtfToPdf
+} from '../lib/engines/advancedConvertEngine';
 import {
   pdfToExcel,
   pdfToImages,
@@ -100,6 +109,31 @@ import {
   type PdfMetadataFields,
   type SheetSizeOption
 } from '../lib/engines/utilitiesEngine';
+import {
+  addBlankPagesToPdf,
+  applyStampsToPdf,
+  autoDetectBookmarks,
+  batesNumberPdfs,
+  changePageBackground,
+  countMultiplePdfs,
+  deskewPdf,
+  exportLinksOrAttachments,
+  extractPdfBookmarks,
+  generateQrDataUrl,
+  generateRubberStampDataUrl,
+  inspectLinksAndAttachments,
+  removeWatermarkFromPdf,
+  savePdfBookmarks,
+  splitPdfByBookmarks,
+  splitPdfInHalf,
+  whiteoutPdf,
+  type ExtractedPdfAttachment,
+  type ExtractedPdfLink,
+  type MultiPdfCountReport,
+  type PdfBookmarkItem,
+  type StampOverlayItem,
+  type WhiteoutBox
+} from '../lib/engines/proUtilitiesEngine';
 
 interface ToolWorkspaceProps {
   tool: ToolDefinition;
@@ -115,29 +149,50 @@ const THUMBNAIL_TOOLS = new Set([
   'organize',
   'rotate'
 ]);
-const INTERACTIVE_TOOLS = new Set(['edit-pdf', 'sign', 'redact', 'crop']);
+const INTERACTIVE_TOOLS = new Set([
+  'edit-pdf',
+  'sign',
+  'redact',
+  'crop',
+  'whiteout-pdf',
+  'qr-stamp'
+]);
 
 const CHAIN_TARGETS: ToolId[] = [
   'compress',
   'protect',
   'watermark',
+  'remove-watermark',
   'page-numbers',
   'header-footer',
+  'bates-numbering',
   'flatten',
   'metadata',
   'rotate',
+  'deskew-pdf',
   'nup',
   'booklet',
   'resize-pages',
   'grayscale',
+  'page-background',
   'split',
+  'split-in-half',
   'split-by-size',
   'remove-blank-pages',
+  'add-blank-pages',
+  'bookmarks',
+  'whiteout-pdf',
+  'qr-stamp',
   'sign',
   'redact',
   'ocr',
+  'chat-with-pdf',
+  'pdf-to-audio',
   'pdf-to-word',
   'pdf-to-jpg',
+  'pdf-to-epub',
+  'pdf-to-html',
+  'pdf-to-csv',
   'pdf-to-pdfa'
 ];
 
@@ -308,6 +363,82 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
   const [targetLang, setTargetLang] = useState('es');
   const [mdPageHeaders, setMdPageHeaders] = useState(true);
 
+  // Batch A/B/C new tool state
+  const [splitHalfDir, setSplitHalfDir] = useState<'vertical' | 'horizontal'>('vertical');
+  const [splitHalfRatio, setSplitHalfRatio] = useState(50);
+  const [splitHalfGutter, setSplitHalfGutter] = useState(0);
+  const [splitHalfRtl, setSplitHalfRtl] = useState(false);
+
+  const [whiteoutFillColor, setWhiteoutFillColor] = useState('#ffffff');
+  const [whiteoutReplacementText, setWhiteoutReplacementText] = useState('');
+  const [whiteoutTextColor, setWhiteoutTextColor] = useState('#18181b');
+  const [whiteoutFontSize, setWhiteoutFontSize] = useState(12);
+  const [whiteouts, setWhiteouts] = useState<WhiteoutBox[]>([]);
+
+  const [rmWmAnns, setRmWmAnns] = useState(true);
+  const [rmWmLayers, setRmWmLayers] = useState(true);
+  const [rmWmLightBg, setRmWmLightBg] = useState(false);
+  const [rmWmThreshold, setRmWmThreshold] = useState(200);
+
+  const [txtRtfContent, setTxtRtfContent] = useState(
+    'Paste plain text or drop a .txt / .rtf file here to format it into a crisp PDF.'
+  );
+  const [txtFontFamily, setTxtFontFamily] = useState<'helvetica' | 'times' | 'courier'>('helvetica');
+  const [txtFontSize, setTxtFontSize] = useState(11);
+  const [txtLineSpacing, setTxtLineSpacing] = useState(1.45);
+  const [txtMargin, setTxtMargin] = useState(44);
+  const [txtPageSize, setTxtPageSize] = useState<'a4' | 'letter'>('a4');
+
+  const [epubTitle, setEpubTitle] = useState('');
+  const [epubAuthor, setEpubAuthor] = useState('');
+  const [htmlExportMode, setHtmlExportMode] = useState<'semantic' | 'visual'>('semantic');
+  const [csvDelimiter, setCsvDelimiter] = useState<',' | ';' | '\t'>(',');
+  const [csvIncludePageCol, setCsvIncludePageCol] = useState(false);
+
+  const [bookmarksList, setBookmarksList] = useState<PdfBookmarkItem[]>([]);
+  const [bookmarkAction, setBookmarkAction] = useState<'save' | 'split'>('save');
+  const [newBmTitle, setNewBmTitle] = useState('');
+  const [newBmPage, setNewBmPage] = useState(1);
+
+  const [batesPrefix, setBatesPrefix] = useState('DOC-');
+  const [batesSuffix, setBatesSuffix] = useState('');
+  const [batesStart, setBatesStart] = useState(1);
+  const [batesDigits, setBatesDigits] = useState(6);
+  const [batesPosition, setBatesPosition] = useState<PageNumberPosition>('bottom-right');
+  const [batesFontSize, setBatesFontSize] = useState(10);
+  const [batesColor, setBatesColor] = useState('#18181b');
+
+  const [deskewMode, setDeskewMode] = useState<'auto' | 'manual'>('auto');
+  const [deskewAngle, setDeskewAngle] = useState(0);
+  const [deskewScale, setDeskewScale] = useState(1.75);
+
+  const [countReport, setCountReport] = useState<MultiPdfCountReport | null>(null);
+
+  const [blankInsertMode, setBlankInsertMode] = useState<'start' | 'end' | 'after-every' | 'custom' | 'pad-even'>('pad-even');
+  const [blankInsertCount, setBlankInsertCount] = useState(1);
+  const [blankCustomPos, setBlankCustomPos] = useState('1, 3');
+  const [blankPageSize, setBlankPageSize] = useState<'match' | 'a4' | 'letter'>('match');
+
+  const [bgColor, setBgColor] = useState('#fdf6e3');
+  const [bgTextColor, setBgTextColor] = useState('#f4f4f5');
+  const [bgScale, setBgScale] = useState(1.6);
+
+  const [linksList, setLinksList] = useState<ExtractedPdfLink[]>([]);
+  const [attachmentsList, setAttachmentsList] = useState<ExtractedPdfAttachment[]>([]);
+  const [linksAction, setLinksAction] = useState<'export-links-csv' | 'strip-links' | 'export-attachments'>('export-links-csv');
+
+  const [stampKind, setStampKind] = useState<'qr' | 'rubber'>('qr');
+  const [qrPayload, setQrPayload] = useState('https://pdfsareok.arjunramphal.dev');
+  const [qrColor, setQrColor] = useState('#18181b');
+  const [rubberText, setRubberText] = useState('APPROVED');
+  const [rubberColor, setRubberColor] = useState('#dc2626');
+  const [rubberIncludeDate, setRubberIncludeDate] = useState(true);
+  const [stampSizePct, setStampSizePct] = useState(18);
+  const [stampRotation, setStampRotation] = useState(0);
+  const [stampAllPages, setStampAllPages] = useState(false);
+  const [activeStampDataUrl, setActiveStampDataUrl] = useState<string | null>(null);
+  const [placedStamps, setPlacedStamps] = useState<StampOverlayItem[]>([]);
+
   // Cleanup webcam on unmount
   useEffect(() => {
     return () => {
@@ -325,6 +456,12 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
     setAnnotations([]);
     setSignatures([]);
     setRedactions([]);
+    setWhiteouts([]);
+    setPlacedStamps([]);
+    setCountReport(null);
+    setBookmarksList([]);
+    setLinksList([]);
+    setAttachmentsList([]);
     setSelectedPages(new Set());
     setPageRotations({});
     setInkCoverages([]);
@@ -344,6 +481,11 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
 
     if (tool.id === 'markdown-to-pdf' && file.name.match(/\.(md|markdown|txt)$/i)) {
       file.text().then(setMarkdownCode);
+      return;
+    }
+
+    if (tool.id === 'txt-rtf-to-pdf' && file.name.match(/\.(txt|rtf)$/i)) {
+      file.text().then(setTxtRtfContent);
       return;
     }
 
@@ -403,7 +545,49 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
           // ignore unreadable metadata
         });
     }
+
+    if (tool.id === 'bookmarks') {
+      extractPdfBookmarks(file)
+        .then(setBookmarksList)
+        .catch(() => setBookmarksList([]));
+    }
+
+    if (tool.id === 'links-attachments') {
+      inspectLinksAndAttachments(file)
+        .then(({ links, attachments }) => {
+          setLinksList(links);
+          setAttachmentsList(attachments);
+        })
+        .catch(() => {
+          setLinksList([]);
+          setAttachmentsList([]);
+        });
+    }
   }, [files, tool.id]);
+
+  // Keep QR code / rubber stamp preview PNG synced automatically
+  useEffect(() => {
+    if (tool.id !== 'qr-stamp') return;
+    let cancelled = false;
+    if (stampKind === 'qr') {
+      if (!qrPayload.trim()) {
+        setActiveStampDataUrl(null);
+        return;
+      }
+      generateQrDataUrl(qrPayload, qrColor)
+        .then((url) => {
+          if (!cancelled) setActiveStampDataUrl(url);
+        })
+        .catch(() => {
+          if (!cancelled) setActiveStampDataUrl(null);
+        });
+    } else {
+      setActiveStampDataUrl(generateRubberStampDataUrl(rubberText, rubberColor, rubberIncludeDate));
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [tool.id, stampKind, qrPayload, qrColor, rubberText, rubberColor, rubberIncludeDate]);
 
   // Re-evaluate flagged blank pages when threshold slider moves
   useEffect(() => {
@@ -496,6 +680,17 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
     switch (tool.id) {
       case 'split':
         return await splitPdf(target, splitMode, splitRanges, splitStep, reportProgress);
+      case 'split-in-half':
+        return await splitPdfInHalf(
+          target,
+          {
+            direction: splitHalfDir,
+            splitRatioPct: splitHalfRatio,
+            gutterPct: splitHalfGutter,
+            rtlOrder: splitHalfRtl
+          },
+          reportProgress
+        );
       case 'split-by-size':
         return await splitPdfBySize(target, splitMaxMb, reportProgress);
       case 'remove-pages':
@@ -505,6 +700,21 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
           throw new Error('No blank pages selected for removal. Increase the threshold or click pages to mark them.');
         }
         return await removePagesFromPdf(target, Array.from(selectedPages), reportProgress);
+      case 'add-blank-pages':
+        return await addBlankPagesToPdf(
+          target,
+          {
+            mode: blankInsertMode,
+            count: blankInsertCount,
+            customPositions: blankCustomPos,
+            pageSize: blankPageSize
+          },
+          reportProgress
+        );
+      case 'bookmarks':
+        return bookmarkAction === 'split'
+          ? await splitPdfByBookmarks(target, bookmarksList, reportProgress)
+          : await savePdfBookmarks(target, bookmarksList, reportProgress);
       case 'extract-pages':
         return await extractPagesFromPdf(
           target,
@@ -518,6 +728,12 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
         return await compressPdf(target, compressLevel, reportProgress, compressTargetMb);
       case 'repair':
         return await repairPdf(target, reportProgress);
+      case 'deskew-pdf':
+        return await deskewPdf(
+          target,
+          { mode: deskewMode, manualAngle: deskewAngle, scale: deskewScale },
+          reportProgress
+        );
       case 'ocr':
         return await ocrPdf(target, ocrLang, (p, s) => {
           reportProgress(p);
@@ -529,6 +745,8 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
         return await powerpointToPdf(target, reportProgress);
       case 'excel-to-pdf':
         return await excelToPdf(target, reportProgress);
+      case 'epub-to-pdf':
+        return await epubToPdf(target, reportProgress);
       case 'pdf-to-jpg':
         return await pdfToImages(target, pdfToImgFormat, pdfToImgScale, reportProgress);
       case 'extract-images':
@@ -545,6 +763,12 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
           ocrFallback: convertOcrFallback,
           ocrLang: convertOcrLang
         });
+      case 'pdf-to-csv':
+        return await pdfToCsv(target, csvDelimiter, csvIncludePageCol, reportProgress);
+      case 'pdf-to-html':
+        return await pdfToHtml(target, htmlExportMode, reportProgress);
+      case 'pdf-to-epub':
+        return await pdfToEpub(target, { title: epubTitle, author: epubAuthor }, reportProgress);
       case 'pdf-to-text':
         return await pdfToTextOrJson(target, pdfToTextFormat, pdfToTextSeparators, reportProgress);
       case 'pdf-to-pdfa':
@@ -598,6 +822,18 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
           },
           reportProgress
         );
+      case 'remove-watermark':
+        return await removeWatermarkFromPdf(
+          target,
+          {
+            stripAnnotations: rmWmAnns,
+            stripWatermarkLayers: rmWmLayers,
+            cleanLightBackground: rmWmLightBg,
+            lightThreshold: rmWmThreshold,
+            scale: 1.75
+          },
+          reportProgress
+        );
       case 'crop':
         return await cropPdf(target, cropMargins, cropAllPages ? 'all' : currentPage - 1, reportProgress);
       case 'resize-pages':
@@ -637,8 +873,18 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
         );
       case 'grayscale':
         return await transformPdfColors(target, colorMode, colorScale, reportProgress);
+      case 'page-background':
+        return await changePageBackground(
+          target,
+          { backgroundColor: bgColor, textColor: bgTextColor, scale: bgScale },
+          reportProgress
+        );
       case 'flatten':
         return await flattenPdf(target, flattenMode, flattenScale, reportProgress);
+      case 'whiteout-pdf':
+        return await whiteoutPdf(target, whiteouts, reportProgress);
+      case 'qr-stamp':
+        return await applyStampsToPdf(target, placedStamps, stampAllPages, reportProgress);
       case 'edit-pdf':
         return await applyEditsToPdf(target, annotations, reportProgress);
       case 'pdf-forms':
@@ -656,6 +902,8 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
         );
       case 'metadata':
         return await updatePdfMetadata(target, metaMode, metaFields, metaRemoveXmp, reportProgress);
+      case 'links-attachments':
+        return await exportLinksOrAttachments(target, linksAction, reportProgress);
       case 'sign':
         return await signPdf(target, signatures, reportProgress);
       case 'redact':
@@ -689,11 +937,35 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
         res = await mergePdfs(files, setProgress);
       } else if (tool.id === 'reverse-interleave') {
         res = await reverseOrInterleavePdf(files, reverseMode, reverseSecondPdf, setProgress);
+      } else if (tool.id === 'bates-numbering') {
+        res = await batesNumberPdfs(
+          files,
+          {
+            prefix: batesPrefix,
+            suffix: batesSuffix,
+            startNumber: batesStart,
+            digits: batesDigits,
+            position: batesPosition,
+            fontSize: batesFontSize,
+            margin: 24,
+            color: batesColor
+          },
+          setProgress
+        );
+      } else if (tool.id === 'word-page-counter') {
+        const rep = await countMultiplePdfs(files, setProgress);
+        setCountReport(rep);
+        res = {
+          blob: rep.csvBlob,
+          filename: `pdf_word_page_counts_${rep.totalFiles}_files.csv`,
+          originalSize: rep.totalBytes,
+          summary: `Counted ${rep.totalPages.toLocaleString()} pages and ${rep.totalWords.toLocaleString()} words across ${rep.totalFiles} PDF(s).`
+        };
       } else if (tool.id === 'scan-to-pdf') {
         res = await scanImagesToPdf(scans, scanContrast, scanGrayscale, setProgress);
-      } else if (tool.id === 'jpg-to-pdf') {
+      } else if (tool.id === 'jpg-to-pdf' || tool.id === 'heic-to-pdf') {
         if (files.length === 0) throw new Error('Upload one or more images.');
-        res = await imagesToPdf(files, imgPageSize, imgOrientation, imgMargin, setProgress);
+        res = await richImagesToPdf(files, imgPageSize, imgOrientation, imgMargin, setProgress);
       } else if (tool.id === 'html-to-pdf') {
         res = await htmlToPdf(
           htmlCode,
@@ -704,6 +976,20 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
         res = await markdownToPdf(
           markdownCode,
           primary ? `${primary.name.replace(/\.[^.]+$/, '')}.pdf` : 'document.pdf',
+          setProgress
+        );
+      } else if (tool.id === 'txt-rtf-to-pdf') {
+        res = await txtOrRtfToPdf(
+          txtRtfContent,
+          {
+            filename: primary ? primary.name : 'document.txt',
+            isRtf: Boolean(primary?.name.toLowerCase().endsWith('.rtf')),
+            fontFamily: txtFontFamily,
+            fontSize: txtFontSize,
+            lineSpacing: txtLineSpacing,
+            marginPt: txtMargin,
+            pageSize: txtPageSize
+          },
           setProgress
         );
       } else if (tool.id === 'compare') {
@@ -764,13 +1050,15 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
       ? htmlCode.trim().length > 0
       : tool.id === 'markdown-to-pdf'
         ? markdownCode.trim().length > 0
-        : tool.id === 'scan-to-pdf'
-          ? scans.length > 0
-          : tool.id === 'merge' ||
-              tool.id === 'compare' ||
-              (tool.id === 'reverse-interleave' && reverseMode === 'interleave')
-            ? files.length >= 2
-            : files.length > 0;
+        : tool.id === 'txt-rtf-to-pdf'
+          ? txtRtfContent.trim().length > 0
+          : tool.id === 'scan-to-pdf'
+            ? scans.length > 0
+            : tool.id === 'merge' ||
+                tool.id === 'compare' ||
+                (tool.id === 'reverse-interleave' && reverseMode === 'interleave')
+              ? files.length >= 2
+              : files.length > 0;
 
   const primaryIsPdf = Boolean(
     files[0] && (files[0].type === 'application/pdf' || files[0].name.toLowerCase().endsWith('.pdf'))
@@ -853,6 +1141,21 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
                 className="w-full rounded-xl border border-zinc-200 bg-white p-4 font-mono text-xs text-zinc-800 focus:border-zinc-900 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
               />
             </div>
+          ) : tool.id === 'txt-rtf-to-pdf' ? (
+            <div className="space-y-3">
+              <DropZone
+                accept={tool.accept}
+                files={files}
+                onFilesChange={setFiles}
+                label="Drop a .txt or .rtf file, or paste text directly below"
+              />
+              <textarea
+                value={txtRtfContent}
+                onChange={(e) => setTxtRtfContent(e.target.value)}
+                rows={14}
+                className="w-full rounded-xl border border-zinc-200 bg-white p-4 font-mono text-xs text-zinc-800 focus:border-zinc-900 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200"
+              />
+            </div>
           ) : (
             <DropZone
               accept={tool.accept}
@@ -866,11 +1169,17 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
                     ? reverseMode === 'interleave'
                       ? 'Drop 2 PDFs to interleave (Odd pages first, Even pages second)'
                       : 'Drop a PDF file to reverse its page order'
-                    : tool.batchable
-                      ? 'Drop one PDF, or multiple PDFs for batch ZIP processing'
-                      : tool.multiple
-                        ? `Drop ${tool.name.includes('JPG') ? 'images' : 'files'} here or click to browse`
-                        : 'Drop your file here or click to browse'
+                    : tool.id === 'bates-numbering'
+                      ? 'Drop one or multiple PDFs for continuous sequential Bates numbering'
+                      : tool.id === 'word-page-counter'
+                        ? 'Drop 1 to 100+ PDF files to count pages, words, and reading time'
+                        : tool.id === 'heic-to-pdf'
+                          ? 'Drop HEIC, TIFF, SVG, WebP, PNG, or JPG images here'
+                          : tool.batchable
+                            ? 'Drop one PDF, or multiple PDFs for batch ZIP processing'
+                            : tool.multiple
+                              ? `Drop ${tool.name.includes('JPG') ? 'images' : 'files'} here or click to browse`
+                              : 'Drop your file here or click to browse'
               }
             />
           )}
@@ -1066,11 +1375,19 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
             </div>
           )}
 
-          {/* Interactive Page Canvas (Edit / Sign / Redact / Crop) */}
+          {/* Interactive Page Canvas (Edit / Sign / Redact / Crop / Whiteout / QR Stamp) */}
           {INTERACTIVE_TOOLS.has(tool.id) && files[0] && (
             <InteractivePageCanvas
               file={files[0]}
-              mode={tool.id === 'edit-pdf' ? 'edit' : (tool.id as 'sign' | 'redact' | 'crop')}
+              mode={
+                tool.id === 'edit-pdf'
+                  ? 'edit'
+                  : tool.id === 'whiteout-pdf'
+                    ? 'whiteout'
+                    : tool.id === 'qr-stamp'
+                      ? 'stamp'
+                      : (tool.id as 'sign' | 'redact' | 'crop')
+              }
               editTool={editTool}
               editColor={editColor}
               editFontSize={editFontSize}
@@ -1083,10 +1400,191 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
               onSignaturesChange={setSignatures}
               redactions={redactions}
               onRedactionsChange={setRedactions}
+              whiteoutFillColor={whiteoutFillColor}
+              whiteoutReplacementText={whiteoutReplacementText}
+              whiteoutTextColor={whiteoutTextColor}
+              whiteoutFontSize={whiteoutFontSize}
+              whiteouts={whiteouts}
+              onWhiteoutsChange={setWhiteouts}
+              stampDataUrl={activeStampDataUrl}
+              stampSizePct={stampSizePct}
+              stampRotation={stampRotation}
+              stampAspect={stampKind === 'qr' ? 1 : rubberIncludeDate ? 520 / 180 : 520 / 140}
+              stamps={placedStamps}
+              onStampsChange={setPlacedStamps}
               cropMargins={cropMargins}
               currentPage={currentPage}
               onPageChange={setCurrentPage}
             />
+          )}
+
+          {/* Chat with PDF live Q&A */}
+          {tool.id === 'chat-with-pdf' && files[0] && (
+            <ChatWithPdfView file={files[0]} provider={llmProvider} apiKey={apiKey} />
+          )}
+
+          {/* PDF to Audio live Read Aloud */}
+          {tool.id === 'pdf-to-audio' && files[0] && <AudioReaderView file={files[0]} />}
+
+          {/* Bookmarks & Split by TOC visual list */}
+          {tool.id === 'bookmarks' && files[0] && (
+            <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">
+                  Document Bookmarks ({bookmarksList.length})
+                </h3>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      const detected = await autoDetectBookmarks(files[0]);
+                      setBookmarksList(detected);
+                    } catch {
+                      setError('Could not auto-detect headings in this PDF.');
+                    }
+                  }}
+                  className="rounded-lg border border-zinc-200 px-2.5 py-1 text-xs font-medium hover:border-zinc-900 dark:border-zinc-700"
+                >
+                  Auto-Detect from Headings
+                </button>
+              </div>
+              {bookmarksList.length === 0 ? (
+                <p className="text-xs text-zinc-500">
+                  No bookmarks found yet. Click "Auto-Detect from Headings" or add entries on the right.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {bookmarksList.map((bm, idx) => (
+                    <div
+                      key={bm.id}
+                      className="flex items-center gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950"
+                    >
+                      <input
+                        type="text"
+                        value={bm.title}
+                        onChange={(e) => {
+                          const copy = [...bookmarksList];
+                          copy[idx] = { ...copy[idx], title: e.target.value };
+                          setBookmarksList(copy);
+                        }}
+                        className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1 py-0.5 focus:border-zinc-300 focus:bg-white focus:outline-none dark:focus:border-zinc-700 dark:focus:bg-zinc-900"
+                      />
+                      <label className="flex items-center gap-1 text-[11px] text-zinc-500">
+                        p.
+                        <input
+                          type="number"
+                          min={1}
+                          value={bm.pageNumber}
+                          onChange={(e) => {
+                            const copy = [...bookmarksList];
+                            copy[idx] = { ...copy[idx], pageNumber: Math.max(1, Number(e.target.value) || 1) };
+                            setBookmarksList(copy);
+                          }}
+                          className="w-14 rounded border border-zinc-300 bg-white px-1.5 py-0.5 text-center font-mono dark:border-zinc-700 dark:bg-zinc-900"
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setBookmarksList((prev) => prev.filter((x) => x.id !== bm.id))}
+                        className="rounded p-1 text-zinc-400 hover:text-rose-600"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Links & Attachments Inspector Table */}
+          {tool.id === 'links-attachments' && files[0] && (
+            <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 text-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div>
+                <h3 className="mb-2 font-semibold tracking-wider text-zinc-500 uppercase">
+                  Detected Hyperlinks ({linksList.length})
+                </h3>
+                {linksList.length === 0 ? (
+                  <p className="text-zinc-500">No clickable URI links detected.</p>
+                ) : (
+                  <div className="max-h-56 space-y-1 overflow-y-auto rounded-lg border border-zinc-200 bg-zinc-50 p-2 font-mono text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+                    {linksList.map((l, i) => (
+                      <div key={i} className="flex gap-2 truncate">
+                        <span className="shrink-0 text-zinc-400">p.{l.pageNumber}</span>
+                        <span className="truncate text-zinc-800 dark:text-zinc-200">{l.url}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <div>
+                <h3 className="mb-2 font-semibold tracking-wider text-zinc-500 uppercase">
+                  Embedded Attachments ({attachmentsList.length})
+                </h3>
+                {attachmentsList.length === 0 ? (
+                  <p className="text-zinc-500">No embedded file attachments detected.</p>
+                ) : (
+                  <ul className="space-y-1 font-mono text-[11px]">
+                    {attachmentsList.map((a, i) => (
+                      <li key={i} className="flex justify-between rounded bg-zinc-50 px-2.5 py-1.5 dark:bg-zinc-950">
+                        <span>{a.filename}</span>
+                        <span className="text-zinc-500">{formatBytes(a.size)}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Multi-PDF Word & Page Counter Report */}
+          {tool.id === 'word-page-counter' && countReport && (
+            <div className="space-y-4 rounded-xl border border-zinc-200 bg-white p-5 text-xs dark:border-zinc-800 dark:bg-zinc-900/60">
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                  <p className="text-[11px] text-zinc-500">Files</p>
+                  <p className="mt-0.5 text-lg font-semibold">{countReport.totalFiles}</p>
+                </div>
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                  <p className="text-[11px] text-zinc-500">Total Pages</p>
+                  <p className="mt-0.5 text-lg font-semibold">{countReport.totalPages.toLocaleString()}</p>
+                </div>
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                  <p className="text-[11px] text-zinc-500">Total Words</p>
+                  <p className="mt-0.5 text-lg font-semibold">{countReport.totalWords.toLocaleString()}</p>
+                </div>
+                <div className="rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                  <p className="text-[11px] text-zinc-500">Total Size</p>
+                  <p className="mt-0.5 text-lg font-semibold">{formatBytes(countReport.totalBytes)}</p>
+                </div>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-mono text-[11px]">
+                  <thead className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
+                    <tr>
+                      <th className="py-2 pr-3">File</th>
+                      <th className="py-2 pr-3 text-right">Pages</th>
+                      <th className="py-2 pr-3 text-right">Words</th>
+                      <th className="py-2 pr-3 text-right">Chars</th>
+                      <th className="py-2 pr-3 text-right">Read</th>
+                      <th className="py-2 text-right">Size</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800/80">
+                    {countReport.rows.map((r, i) => (
+                      <tr key={i}>
+                        <td className="max-w-[200px] truncate py-2 pr-3 font-sans font-medium">{r.filename}</td>
+                        <td className="py-2 pr-3 text-right">{r.pageCount}</td>
+                        <td className="py-2 pr-3 text-right">{r.wordCount.toLocaleString()}</td>
+                        <td className="py-2 pr-3 text-right">{r.charCount.toLocaleString()}</td>
+                        <td className="py-2 pr-3 text-right">~{r.readMinutes}m</td>
+                        <td className="py-2 text-right">{formatBytes(r.fileSize)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
           )}
 
           {/* PDF Forms interactive filler/creator */}
@@ -1492,8 +1990,8 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
                 </div>
               )}
 
-              {/* JPG to PDF */}
-              {tool.id === 'jpg-to-pdf' && (
+              {/* JPG / HEIC / TIFF / SVG to PDF */}
+              {(tool.id === 'jpg-to-pdf' || tool.id === 'heic-to-pdf') && (
                 <div className="space-y-3 text-xs">
                   <div>
                     <label className="mb-1 block text-zinc-500">Page Size</label>
@@ -2646,18 +3144,830 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
                   Include page break comments (`&lt;!-- Page N --&gt;`)
                 </label>
               )}
+
+              {/* Split PDF in Half */}
+              {tool.id === 'split-in-half' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Split Direction</label>
+                    <select
+                      value={splitHalfDir}
+                      onChange={(e) => setSplitHalfDir(e.target.value as 'vertical' | 'horizontal')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="vertical">Vertical (Left & Right pages)</option>
+                      <option value="horizontal">Horizontal (Top & Bottom pages)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Split Position ({splitHalfRatio}%)</label>
+                    <input
+                      type="range"
+                      min={25}
+                      max={75}
+                      value={splitHalfRatio}
+                      onChange={(e) => setSplitHalfRatio(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Center Gutter Trim ({splitHalfGutter}%)</label>
+                    <input
+                      type="range"
+                      min={0}
+                      max={10}
+                      step={0.5}
+                      value={splitHalfGutter}
+                      onChange={(e) => setSplitHalfGutter(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  {splitHalfDir === 'vertical' && (
+                    <label className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={splitHalfRtl}
+                        onChange={(e) => setSplitHalfRtl(e.target.checked)}
+                      />
+                      Right-to-left page order (RTL books / manga)
+                    </label>
+                  )}
+                </div>
+              )}
+
+              {/* Add Blank Pages */}
+              {tool.id === 'add-blank-pages' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Where to Insert</label>
+                    <select
+                      value={blankInsertMode}
+                      onChange={(e) =>
+                        setBlankInsertMode(
+                          e.target.value as 'start' | 'end' | 'after-every' | 'custom' | 'pad-even'
+                        )
+                      }
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="pad-even">Pad to Even Page Count (Duplex Print)</option>
+                      <option value="end">At End of Document</option>
+                      <option value="start">At Beginning (Cover)</option>
+                      <option value="after-every">After Every Page (Notes)</option>
+                      <option value="custom">After Specific Page Numbers</option>
+                    </select>
+                  </div>
+                  {(blankInsertMode === 'start' || blankInsertMode === 'end') && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Blank Pages to Add</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={blankInsertCount}
+                        onChange={(e) => setBlankInsertCount(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                  )}
+                  {blankInsertMode === 'custom' && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Insert After Pages (0 = before p.1)</label>
+                      <input
+                        type="text"
+                        value={blankCustomPos}
+                        onChange={(e) => setBlankCustomPos(e.target.value)}
+                        placeholder="e.g. 0, 2, 5"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Blank Page Size</label>
+                    <select
+                      value={blankPageSize}
+                      onChange={(e) => setBlankPageSize(e.target.value as 'match' | 'a4' | 'letter')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="match">Match Neighboring Page</option>
+                      <option value="a4">A4</option>
+                      <option value="letter">US Letter</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Bookmarks & Split by TOC */}
+              {tool.id === 'bookmarks' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Output Action</label>
+                    <select
+                      value={bookmarkAction}
+                      onChange={(e) => setBookmarkAction(e.target.value as 'save' | 'split')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="save">Save Bookmarks into PDF</option>
+                      <option value="split">Split PDF into Chapters (ZIP)</option>
+                    </select>
+                  </div>
+                  <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                    <p className="font-medium text-zinc-700 dark:text-zinc-300">Add Bookmark</p>
+                    <input
+                      type="text"
+                      value={newBmTitle}
+                      onChange={(e) => setNewBmTitle(e.target.value)}
+                      placeholder="Chapter title"
+                      className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                    <div className="flex gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        value={newBmPage}
+                        onChange={(e) => setNewBmPage(Math.max(1, Number(e.target.value) || 1))}
+                        className="w-20 rounded border border-zinc-300 bg-white px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-900"
+                        placeholder="Page"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newBmTitle.trim()) return;
+                          setBookmarksList((prev) => [
+                            ...prev,
+                            { id: crypto.randomUUID(), title: newBmTitle.trim(), pageNumber: newBmPage }
+                          ]);
+                          setNewBmTitle('');
+                        }}
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-zinc-900 px-2.5 py-1.5 text-white dark:bg-zinc-100 dark:text-zinc-900"
+                      >
+                        <Plus className="h-3 w-3" /> Add Bookmark
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Deskew / Straighten PDF */}
+              {tool.id === 'deskew-pdf' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Detection Mode</label>
+                    <select
+                      value={deskewMode}
+                      onChange={(e) => setDeskewMode(e.target.value as 'auto' | 'manual')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="auto">Auto-Detect Skew per Page</option>
+                      <option value="manual">Manual Angle Correction</option>
+                    </select>
+                  </div>
+                  {deskewMode === 'manual' && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Skew Angle ({deskewAngle}°)</label>
+                      <input
+                        type="range"
+                        min={-15}
+                        max={15}
+                        step={0.25}
+                        value={deskewAngle}
+                        onChange={(e) => setDeskewAngle(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Output Quality</label>
+                    <select
+                      value={deskewScale}
+                      onChange={(e) => setDeskewScale(Number(e.target.value))}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value={1.5}>Standard (108 DPI)</option>
+                      <option value={1.75}>Balanced (126 DPI)</option>
+                      <option value={2.25}>Crisp (162 DPI)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* TXT / RTF to PDF */}
+              {tool.id === 'txt-rtf-to-pdf' && (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Font</label>
+                      <select
+                        value={txtFontFamily}
+                        onChange={(e) =>
+                          setTxtFontFamily(e.target.value as 'helvetica' | 'times' | 'courier')
+                        }
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value="helvetica">Sans-serif</option>
+                        <option value="times">Serif</option>
+                        <option value="courier">Monospace</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Page Size</label>
+                      <select
+                        value={txtPageSize}
+                        onChange={(e) => setTxtPageSize(e.target.value as 'a4' | 'letter')}
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                      >
+                        <option value="a4">A4</option>
+                        <option value="letter">US Letter</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Font Size ({txtFontSize}pt)</label>
+                    <input
+                      type="range"
+                      min={8}
+                      max={18}
+                      value={txtFontSize}
+                      onChange={(e) => setTxtFontSize(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Line Spacing ({txtLineSpacing}x)</label>
+                    <input
+                      type="range"
+                      min={1.1}
+                      max={2.2}
+                      step={0.05}
+                      value={txtLineSpacing}
+                      onChange={(e) => setTxtLineSpacing(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Margins ({txtMargin}pt)</label>
+                    <input
+                      type="range"
+                      min={20}
+                      max={72}
+                      value={txtMargin}
+                      onChange={(e) => setTxtMargin(Number(e.target.value))}
+                      className="w-full"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* PDF to CSV */}
+              {tool.id === 'pdf-to-csv' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Delimiter</label>
+                    <select
+                      value={csvDelimiter}
+                      onChange={(e) => setCsvDelimiter(e.target.value as ',' | ';' | '\t')}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value=",">Comma (,)</option>
+                      <option value=";">Semicolon (;) - Excel EU/ZA</option>
+                      <option value="&#9;">Tab (TSV)</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={csvIncludePageCol}
+                      onChange={(e) => setCsvIncludePageCol(e.target.checked)}
+                    />
+                    Include Page Number column
+                  </label>
+                </div>
+              )}
+
+              {/* PDF to HTML */}
+              {tool.id === 'pdf-to-html' && (
+                <div className="space-y-2 text-xs">
+                  <label className="block text-zinc-500">HTML Mode</label>
+                  <select
+                    value={htmlExportMode}
+                    onChange={(e) => setHtmlExportMode(e.target.value as 'semantic' | 'visual')}
+                    className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                  >
+                    <option value="semantic">Semantic Text & Headings (Lightweight)</option>
+                    <option value="visual">Pixel-Accurate Visual Pages (Self-Contained)</option>
+                  </select>
+                </div>
+              )}
+
+              {/* PDF to EPUB */}
+              {tool.id === 'pdf-to-epub' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Book Title (optional)</label>
+                    <input
+                      type="text"
+                      value={epubTitle}
+                      onChange={(e) => setEpubTitle(e.target.value)}
+                      placeholder="Defaults to filename"
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Author (optional)</label>
+                    <input
+                      type="text"
+                      value={epubAuthor}
+                      onChange={(e) => setEpubAuthor(e.target.value)}
+                      placeholder="Unknown Author"
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Bates Numbering */}
+              {tool.id === 'bates-numbering' && (
+                <div className="space-y-2.5 text-xs">
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Prefix</label>
+                      <input
+                        type="text"
+                        value={batesPrefix}
+                        onChange={(e) => setBatesPrefix(e.target.value)}
+                        className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Suffix</label>
+                      <input
+                        type="text"
+                        value={batesSuffix}
+                        onChange={(e) => setBatesSuffix(e.target.value)}
+                        className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Start #</label>
+                      <input
+                        type="number"
+                        min={0}
+                        value={batesStart}
+                        onChange={(e) => setBatesStart(Math.max(0, Number(e.target.value) || 0))}
+                        className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Digits</label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        value={batesDigits}
+                        onChange={(e) => setBatesDigits(Math.max(1, Number(e.target.value) || 6))}
+                        className="w-full rounded border border-zinc-300 bg-white px-2.5 py-1.5 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                  </div>
+                  <p className="rounded bg-zinc-50 px-2.5 py-1.5 font-mono text-[11px] text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">
+                    Preview: {batesPrefix}
+                    {String(batesStart).padStart(batesDigits, '0')}
+                    {batesSuffix}
+                  </p>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Position</label>
+                    <select
+                      value={batesPosition}
+                      onChange={(e) => setBatesPosition(e.target.value as PageNumberPosition)}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="bottom-right">Bottom Right</option>
+                      <option value="bottom-left">Bottom Left</option>
+                      <option value="bottom-center">Bottom Center</option>
+                      <option value="top-right">Top Right</option>
+                      <option value="top-left">Top Left</option>
+                      <option value="top-center">Top Center</option>
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Font ({batesFontSize}pt)</label>
+                      <input
+                        type="range"
+                        min={7}
+                        max={16}
+                        value={batesFontSize}
+                        onChange={(e) => setBatesFontSize(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Color</label>
+                      <input
+                        type="color"
+                        value={batesColor}
+                        onChange={(e) => setBatesColor(e.target.value)}
+                        className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Remove Watermark */}
+              {tool.id === 'remove-watermark' && (
+                <div className="space-y-3 text-xs">
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={rmWmAnns}
+                      onChange={(e) => setRmWmAnns(e.target.checked)}
+                    />
+                    Strip Watermark / Stamp annotations
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={rmWmLayers}
+                      onChange={(e) => setRmWmLayers(e.target.checked)}
+                    />
+                    Remove Watermark OCG layers & XObjects
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={rmWmLightBg}
+                      onChange={(e) => setRmWmLightBg(e.target.checked)}
+                    />
+                    Clean faint/light-colored baked watermarks
+                  </label>
+                  {rmWmLightBg && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">
+                        Light Pixel Cutoff ({rmWmThreshold} / 255)
+                      </label>
+                      <input
+                        type="range"
+                        min={160}
+                        max={240}
+                        value={rmWmThreshold}
+                        onChange={(e) => setRmWmThreshold(Number(e.target.value))}
+                        className="w-full"
+                      />
+                      <p className="mt-1 text-[11px] text-zinc-500">
+                        Lower values remove darker watermarks; higher values preserve light graphics.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Page Background Color */}
+              {tool.id === 'page-background' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1.5 block text-zinc-500">Presets</label>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(
+                        [
+                          ['#fdf6e3', 'Warm Cream'],
+                          ['#f5eedc', 'Soft Sepia'],
+                          ['#eef7f2', 'Calm Mint'],
+                          ['#eff6ff', 'Soft Sky'],
+                          ['#18181b', 'Dark Slate'],
+                          ['#09090b', 'AMOLED Dark']
+                        ] as const
+                      ).map(([hex, label]) => (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => setBgColor(hex)}
+                          className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-left ${
+                            bgColor === hex
+                              ? 'border-zinc-900 dark:border-zinc-100'
+                              : 'border-zinc-200 dark:border-zinc-800'
+                          }`}
+                        >
+                          <span
+                            className="h-3.5 w-3.5 shrink-0 rounded-full border border-zinc-300"
+                            style={{ backgroundColor: hex }}
+                          />
+                          <span className="truncate text-[11px]">{label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Background</label>
+                      <input
+                        type="color"
+                        value={bgColor}
+                        onChange={(e) => setBgColor(e.target.value)}
+                        className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Dark-Bg Text</label>
+                      <input
+                        type="color"
+                        value={bgTextColor}
+                        onChange={(e) => setBgTextColor(e.target.value)}
+                        className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Quality ({bgScale}x)</label>
+                    <select
+                      value={bgScale}
+                      onChange={(e) => setBgScale(Number(e.target.value))}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value={1.25}>Fast (90 DPI)</option>
+                      <option value={1.6}>Balanced (115 DPI)</option>
+                      <option value={2.0}>Crisp (144 DPI)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Whiteout PDF */}
+              {tool.id === 'whiteout-pdf' && (
+                <div className="space-y-3 text-xs">
+                  <p className="text-[11px] text-zinc-500">
+                    Drag on the PDF page to cover areas cleanly. Optionally type replacement text to stamp inside the next whiteout box.
+                  </p>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Cover Color</label>
+                    <input
+                      type="color"
+                      value={whiteoutFillColor}
+                      onChange={(e) => setWhiteoutFillColor(e.target.value)}
+                      className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Replacement Text (optional)</label>
+                    <input
+                      type="text"
+                      value={whiteoutReplacementText}
+                      onChange={(e) => setWhiteoutReplacementText(e.target.value)}
+                      placeholder="Leave blank to just erase"
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Text Color</label>
+                      <input
+                        type="color"
+                        value={whiteoutTextColor}
+                        onChange={(e) => setWhiteoutTextColor(e.target.value)}
+                        className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Font ({whiteoutFontSize}pt)</label>
+                      <input
+                        type="range"
+                        min={8}
+                        max={24}
+                        value={whiteoutFontSize}
+                        onChange={(e) => setWhiteoutFontSize(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                  <p className="font-mono text-[11px] text-zinc-500">
+                    {whiteouts.length} whiteout box(es) placed.
+                  </p>
+                </div>
+              )}
+
+              {/* QR Code & Rubber Stamps */}
+              {tool.id === 'qr-stamp' && (
+                <div className="space-y-3 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setStampKind('qr')}
+                      className={`rounded-lg border py-2 font-medium ${
+                        stampKind === 'qr'
+                          ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                          : 'border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      QR Code
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStampKind('rubber')}
+                      className={`rounded-lg border py-2 font-medium ${
+                        stampKind === 'rubber'
+                          ? 'border-zinc-900 bg-zinc-900 text-white dark:border-zinc-100 dark:bg-zinc-100 dark:text-zinc-900'
+                          : 'border-zinc-200 dark:border-zinc-800'
+                      }`}
+                    >
+                      Rubber Stamp
+                    </button>
+                  </div>
+
+                  {stampKind === 'qr' ? (
+                    <>
+                      <div>
+                        <label className="mb-1 block text-zinc-500">QR URL or Text</label>
+                        <input
+                          type="text"
+                          value={qrPayload}
+                          onChange={(e) => setQrPayload(e.target.value)}
+                          placeholder="https://example.com"
+                          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-zinc-500">QR Color</label>
+                        <input
+                          type="color"
+                          value={qrColor}
+                          onChange={(e) => setQrColor(e.target.value)}
+                          className="h-8 w-full cursor-pointer rounded border border-zinc-300"
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap gap-1">
+                        {['APPROVED', 'PAID', 'DRAFT', 'CONFIDENTIAL', 'FINAL', 'VOID'].map((preset) => (
+                          <button
+                            key={preset}
+                            type="button"
+                            onClick={() => setRubberText(preset)}
+                            className="rounded border border-zinc-200 px-2 py-0.5 font-mono text-[10px] hover:border-zinc-900 dark:border-zinc-700"
+                          >
+                            {preset}
+                          </button>
+                        ))}
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-zinc-500">Stamp Text</label>
+                        <input
+                          type="text"
+                          value={rubberText}
+                          onChange={(e) => setRubberText(e.target.value)}
+                          className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={rubberIncludeDate}
+                            onChange={(e) => setRubberIncludeDate(e.target.checked)}
+                          />
+                          Include today's date
+                        </label>
+                        <input
+                          type="color"
+                          value={rubberColor}
+                          onChange={(e) => setRubberColor(e.target.value)}
+                          className="h-7 w-12 cursor-pointer rounded border border-zinc-300"
+                        />
+                      </div>
+                    </>
+                  )}
+
+                  {activeStampDataUrl && (
+                    <div className="flex justify-center rounded-lg border border-zinc-200 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
+                      <img src={activeStampDataUrl} alt="Stamp preview" className="max-h-20 object-contain" />
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Size ({stampSizePct}%)</label>
+                      <input
+                        type="range"
+                        min={8}
+                        max={45}
+                        value={stampSizePct}
+                        onChange={(e) => setStampSizePct(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                    <div>
+                      <label className="mb-1 block text-zinc-500">Angle ({stampRotation}°)</label>
+                      <input
+                        type="range"
+                        min={-30}
+                        max={30}
+                        value={stampRotation}
+                        onChange={(e) => setStampRotation(Number(e.target.value))}
+                        className="w-full"
+                      />
+                    </div>
+                  </div>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={stampAllPages}
+                      onChange={(e) => setStampAllPages(e.target.checked)}
+                    />
+                    Apply placed stamp(s) to all pages
+                  </label>
+                  <p className="font-mono text-[11px] text-zinc-500">
+                    {placedStamps.length} stamp(s) placed. Click page to stamp.
+                  </p>
+                </div>
+              )}
+
+              {/* Links & Attachments */}
+              {tool.id === 'links-attachments' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Action</label>
+                    <select
+                      value={linksAction}
+                      onChange={(e) =>
+                        setLinksAction(
+                          e.target.value as 'export-links-csv' | 'strip-links' | 'export-attachments'
+                        )
+                      }
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="export-links-csv">Export All Hyperlinks to CSV</option>
+                      <option value="strip-links">Remove All Clickable Hyperlinks</option>
+                      <option value="export-attachments">Extract Embedded Attachments (ZIP)</option>
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              {/* Chat with PDF settings */}
+              {tool.id === 'chat-with-pdf' && (
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1 block text-zinc-500">Answer Engine</label>
+                    <select
+                      value={llmProvider}
+                      onChange={(e) => setLlmProvider(e.target.value as LlmProvider)}
+                      className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-950"
+                    >
+                      <option value="offline">Offline BM25 Passage Search (Free)</option>
+                      <option value="gemini">Gemini 2.5 Flash (BYOK)</option>
+                      <option value="groq">Groq Llama 3.3 70B (BYOK)</option>
+                      <option value="openai">OpenAI GPT-4o-mini (BYOK)</option>
+                    </select>
+                  </div>
+                  {llmProvider !== 'offline' && (
+                    <div>
+                      <label className="mb-1 block text-zinc-500">API Key (stored locally only)</label>
+                      <input
+                        type="password"
+                        value={apiKey}
+                        onChange={(e) => {
+                          setApiKey(e.target.value);
+                          localStorage.setItem('pdfsareok_api_key', e.target.value);
+                        }}
+                        placeholder="Paste API key"
+                        className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      />
+                    </div>
+                  )}
+                  <p className="text-[11px] text-zinc-500">
+                    Upload a PDF on the left and ask questions directly in the chat panel.
+                  </p>
+                </div>
+              )}
+
+              {/* PDF to Audio info */}
+              {tool.id === 'pdf-to-audio' && (
+                <p className="text-xs text-zinc-500">
+                  Upload any PDF on the left to listen offline using your browser's built-in voices, adjust reading speed, jump between pages, or export the script.
+                </p>
+              )}
+
+              {/* Multi-PDF Word & Page Counter info */}
+              {tool.id === 'word-page-counter' && (
+                <p className="text-xs text-zinc-500">
+                  Upload one or many PDFs and run to compute page counts, word counts, character counts, reading time, and a downloadable CSV summary.
+                </p>
+              )}
             </div>
 
-            {/* Primary Action Button */}
-            <button
-              type="button"
-              disabled={processing || !canRun}
-              onClick={handleRun}
-              className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
-            >
-              {processing && <Loader2 className="h-4 w-4 animate-spin" />}
-              {processing ? statusText || `Processing (${progress}%)` : `Run ${tool.name}`}
-            </button>
+            {/* Primary Action Button (hidden for live interactive-only panels) */}
+            {tool.id !== 'chat-with-pdf' && tool.id !== 'pdf-to-audio' && (
+              <button
+                type="button"
+                disabled={processing || !canRun}
+                onClick={handleRun}
+                className="mt-6 flex w-full items-center justify-center gap-2 rounded-lg bg-zinc-900 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-zinc-800 disabled:opacity-40 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-white"
+              >
+                {processing && <Loader2 className="h-4 w-4 animate-spin" />}
+                {processing ? statusText || `Processing (${progress}%)` : `Run ${tool.name}`}
+              </button>
+            )}
 
             {processing && (
               <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">

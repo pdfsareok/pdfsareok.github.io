@@ -87,7 +87,7 @@ export async function imagesToPdf(
   };
 }
 
-async function renderHtmlContainerToPdf(htmlContent: string, filename: string, originalSize?: number): Promise<ProcessedOutput> {
+export async function renderHtmlContainerToPdf(htmlContent: string, filename: string, originalSize?: number): Promise<ProcessedOutput> {
   const container = document.createElement('div');
   container.style.position = 'fixed';
   container.style.left = '-10000px';

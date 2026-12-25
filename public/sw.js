@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pdfsareok-shell-v1';
+const CACHE_NAME = 'pdfsareok-shell-v2';
 const SHELL_URLS = ['/', '/index.html', '/manifest.json', '/icon.svg'];
 
 self.addEventListener('install', (event) => {

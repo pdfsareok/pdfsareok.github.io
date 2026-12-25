@@ -283,3 +283,162 @@ export async function pdfToMarkdown(
     previewText: markdown
   };
 }
+
+export interface ChatCitation {
+  pageNumber: number;
+  snippet: string;
+  score: number;
+}
+
+export interface PdfChatAnswer {
+  answer: string;
+  citations: ChatCitation[];
+}
+
+export interface IndexedPdfPage {
+  pageNumber: number;
+  text: string;
+}
+
+export async function indexPdfForChat(file: File): Promise<IndexedPdfPage[]> {
+  const pages = await extractStructuredText(file);
+  return pages.map((p) => ({
+    pageNumber: p.pageNumber,
+    text: p.plainText.replace(/\s+/g, ' ').trim()
+  }));
+}
+
+function tokenizeQuery(text: string): string[] {
+  return (text.toLowerCase().match(/[a-z0-9]{2,}/g) || []).filter((w) => !STOP_WORDS.has(w));
+}
+
+function retrieveRelevantPassages(
+  pages: IndexedPdfPage[],
+  question: string,
+  topK = 4
+): ChatCitation[] {
+  const qTokens = tokenizeQuery(question);
+  if (qTokens.length === 0) return [];
+
+  interface Passage {
+    pageNumber: number;
+    text: string;
+    tokens: string[];
+  }
+
+  const passages: Passage[] = [];
+  for (const page of pages) {
+    if (!page.text) continue;
+    const sentences = page.text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [page.text];
+    // Group every 2-3 sentences into a sliding passage window
+    for (let i = 0; i < sentences.length; i += 2) {
+      const chunk = sentences.slice(i, i + 3).join(' ').trim();
+      if (chunk.length < 15) continue;
+      passages.push({
+        pageNumber: page.pageNumber,
+        text: chunk,
+        tokens: tokenizeQuery(chunk)
+      });
+    }
+  }
+
+  if (passages.length === 0) return [];
+
+  const avgLen =
+    passages.reduce((acc, p) => acc + p.tokens.length, 0) / Math.max(1, passages.length);
+  const df = new Map<string, number>();
+  for (const t of new Set(qTokens)) {
+    let count = 0;
+    for (const p of passages) {
+      if (p.tokens.includes(t)) count++;
+    }
+    df.set(t, count);
+  }
+
+  const k1 = 1.5;
+  const b = 0.75;
+  const N = passages.length;
+  const lowerQ = question.toLowerCase().trim();
+
+  const scored = passages
+    .map((p) => {
+      let score = 0;
+      const tf = new Map<string, number>();
+      for (const tok of p.tokens) tf.set(tok, (tf.get(tok) || 0) + 1);
+      for (const qt of qTokens) {
+        const freq = tf.get(qt) || 0;
+        if (freq === 0) continue;
+        const docFreq = df.get(qt) || 0;
+        const idf = Math.log((N - docFreq + 0.5) / (docFreq + 0.5) + 1);
+        score += (idf * freq * (k1 + 1)) / (freq + k1 * (1 - b + (b * p.tokens.length) / Math.max(1, avgLen)));
+      }
+      if (lowerQ.length >= 4 && p.text.toLowerCase().includes(lowerQ)) {
+        score += 4;
+      }
+      return { pageNumber: p.pageNumber, snippet: p.text, score };
+    })
+    .filter((item) => item.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, topK);
+
+  return scored;
+}
+
+export async function askPdfQuestion(
+  pages: IndexedPdfPage[],
+  question: string,
+  history: { role: 'user' | 'assistant'; text: string }[],
+  provider: LlmProvider,
+  apiKey: string
+): Promise<PdfChatAnswer> {
+  const nonEmptyPages = pages.filter((p) => p.text.length > 0);
+  if (nonEmptyPages.length === 0) {
+    return {
+      answer: 'No selectable text was found in this PDF. Run OCR PDF first to make scanned pages searchable.',
+      citations: []
+    };
+  }
+
+  const citations = retrieveRelevantPassages(nonEmptyPages, question, 5);
+
+  if (provider === 'offline') {
+    if (citations.length === 0) {
+      return {
+        answer:
+          'No matching passages were found offline for those keywords. Try rephrasing with specific terms from the document, or switch to a BYOK AI model (Gemini, Groq, or OpenAI) for semantic answers.',
+        citations: []
+      };
+    }
+    const bullets = citations
+      .slice(0, 3)
+      .map((c) => `- **[Page ${c.pageNumber}]** ${c.snippet}`)
+      .join('\n\n');
+    return {
+      answer: `Here are the most relevant passages found in the document:\n\n${bullets}`,
+      citations: citations.slice(0, 3)
+    };
+  }
+
+  const contextBlock =
+    citations.length > 0
+      ? citations.map((c) => `[Page ${c.pageNumber}]: ${c.snippet}`).join('\n\n')
+      : nonEmptyPages
+          .slice(0, 8)
+          .map((p) => `[Page ${p.pageNumber}]: ${p.text.slice(0, 2000)}`)
+          .join('\n\n');
+
+  const recentHistory = history
+    .slice(-4)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.text}`)
+    .join('\n');
+
+  const systemPrompt =
+    'You are a concise, accurate PDF document assistant. Answer the user question using ONLY the provided PDF excerpts. Cite page numbers inline like [Page 3]. If the answer is not in the document, say so clearly.';
+
+  const userPayload = `${recentHistory ? `Previous conversation:\n${recentHistory}\n\n` : ''}Document excerpts:\n${contextBlock}\n\nUser question: ${question}`;
+  const answer = await callLlm(provider, apiKey, systemPrompt, userPayload);
+  return {
+    answer,
+    citations: citations.slice(0, 4)
+  };
+}
