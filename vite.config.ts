@@ -5,7 +5,7 @@ import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { TOOLS } from './src/types/tools';
 
-const SITE_URL = 'https://pdfsareok.arjunramphal.dev';
+const SITE_URL = 'https://pdfsareok.github.io';
 
 function escapeAttr(val: string): string {
   return val

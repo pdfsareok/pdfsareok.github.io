@@ -428,7 +428,7 @@ export const ToolWorkspace: React.FC<ToolWorkspaceProps> = ({
   const [linksAction, setLinksAction] = useState<'export-links-csv' | 'strip-links' | 'export-attachments'>('export-links-csv');
 
   const [stampKind, setStampKind] = useState<'qr' | 'rubber'>('qr');
-  const [qrPayload, setQrPayload] = useState('https://pdfsareok.arjunramphal.dev');
+  const [qrPayload, setQrPayload] = useState('https://pdfsareok.github.io');
   const [qrColor, setQrColor] = useState('#18181b');
   const [rubberText, setRubberText] = useState('APPROVED');
   const [rubberColor, setRubberColor] = useState('#dc2626');
